@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { Genlook } from "@genlook/api";
 import { supabase } from '../../../../lib/supabase';
+import { requireWorkerAuth } from '../../../../lib/auth';
 
 const genlookClient = new Genlook({ apiKey: process.env.GENLOOK_API_KEY });
 
 export async function POST(req) {
+  const auth = requireWorkerAuth(req);
+  if (!auth.authorized) return auth.response;
+
   let angle = 'sconosciuto';
 
   try {

@@ -1,13 +1,15 @@
 "use client"
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { supabase } from '../../../lib/supabase';
 import NewProductPanel from '../../../components/NewProductPanel';
 import Sidebar from '../../../components/Sidebar';
 import InventoryView from '../../../components/InventoryView';
 import SeasonsView from '../../../components/SeasonsView';
-import { Plus, Menu, Search, X, ScanLine } from 'lucide-react';
+import { Plus, Menu, Search, X, ScanLine, WifiOff, CloudUpload, Loader2 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import imageCompression from 'browser-image-compression';
+import { getOfflineQueueCount } from '../../../lib/offlineQueue';
+import { syncAllOfflineProducts } from '../../../lib/syncOfflineQueue';
 
 // --- COMPONENTE SCANNER EAN ---
 function BarcodeScannerModal({ onClose, onScan }) {
@@ -38,7 +40,7 @@ function BarcodeScannerModal({ onClose, onScan }) {
         <ScanLine size={32} />
       </div>
       <h3 className="text-white text-xl font-bold mb-2">Inquadra il Codice a Barre</h3>
-      <p className="text-zinc-400 text-sm mb-8">L'EAN verrà scansionato automaticamente</p>
+      <p className="text-zinc-400 text-sm mb-8">L&apos;EAN verrà scansionato automaticamente</p>
       
       <div className="w-full max-w-sm rounded-3xl overflow-hidden border-2 border-white/10 shadow-2xl bg-black">
         <div id="reader" className="w-full"></div>
@@ -70,29 +72,122 @@ export default function AppHome() {
   const [versions, setVersions] = useState([]);
   const [loadingVersions, setLoadingVersions] = useState(false);
 
-  const tagCaptureRef = useRef(null);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [offlineCount, setOfflineCount] = useState(0);
+  const [offlineSyncProgress, setOfflineSyncProgress] = useState(null);
 
+  const tagCaptureRef = useRef(null);
   const [isSelecting, setIsSelecting] = useState(false);
 
-  // AGGIUNTO FILTRO SCARICATI
   const filterOptions = [
     { id: 'all', label: 'Tutti' },
+    { id: 'qa-alert', label: '⚠️ Da Controllare (QA)' },
     { id: 'processing', label: 'In Elaborazione' },
     { id: 'done', label: 'Pronti' },
     { id: 'no-photo', label: 'Senza Foto' },
     { id: 'downloaded', label: 'Scaricati (Archivio)' } 
   ];
 
+  const refreshOfflineCount = useCallback(async () => {
+    const count = await getOfflineQueueCount();
+    setOfflineCount(count);
+    return count;
+  }, []);
+
+  const handleSyncOfflineQueue = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const count = await getOfflineQueueCount();
+    if (count === 0) {
+      setOfflineCount(0);
+      return;
+    }
+
+    setOfflineSyncProgress({ current: 0, total: count });
+    try {
+      const result = await syncAllOfflineProducts((prog) => {
+        setOfflineSyncProgress(prog);
+      });
+      await refreshOfflineCount();
+      if (result.synced > 0) {
+        setRefreshKey(prev => prev + 1);
+      }
+    } finally {
+      setOfflineSyncProgress(null);
+    }
+  }, [refreshOfflineCount]);
+
   useEffect(() => {
     const initApp = async () => {
-      const savedWorker = localStorage.getItem('drestige_worker');
-      if (savedWorker) setWorker(JSON.parse(savedWorker));
-      const { data: cats } = await supabase.from('categories').select('*').order('gender', { ascending: false }).order('name');
-      if (cats) setCategories(cats);
+      const savedWorkerRaw = localStorage.getItem('drestige_worker');
+      if (savedWorkerRaw) {
+        try {
+          const parsedWorker = JSON.parse(savedWorkerRaw);
+          setWorker(parsedWorker);
+
+          // Assicura che il cookie di sessione HttpOnly sia presente e valido
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            try {
+              const sessionRes = await fetch('/api/auth/session');
+              const sessionData = await sessionRes.json();
+              if (!sessionData?.authenticated && parsedWorker?.code) {
+                await fetch('/api/auth/login', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ code: parsedWorker.code }),
+                });
+              }
+            } catch {}
+          }
+        } catch {}
+      }
+
+      // Categorie da Supabase con fallback cache offline
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) throw new Error('offline');
+        const { data: cats } = await supabase.from('categories').select('*').order('gender', { ascending: false }).order('name');
+        if (cats && cats.length > 0) {
+          setCategories(cats);
+          try { localStorage.setItem('drestige_cached_categories', JSON.stringify(cats)); } catch {}
+        }
+      } catch {
+        try {
+          const cachedCats = localStorage.getItem('drestige_cached_categories');
+          if (cachedCats) setCategories(JSON.parse(cachedCats));
+        } catch {}
+      }
+
+      await refreshOfflineCount();
       setLoading(false);
     };
     initApp();
-  }, []);
+  }, [refreshOfflineCount]);
+
+  // Monitor online/offline + auto-sync IndexedDB + sweep coda retry server
+  useEffect(() => {
+    if (!worker) return;
+
+    const onOnline = async () => {
+      setIsOnline(true);
+      await handleSyncOfflineQueue();
+      fetch('/api/process-queue', { method: 'POST' }).catch(() => {});
+    };
+    const onOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      handleSyncOfflineQueue();
+      fetch('/api/process-queue', { method: 'POST' }).catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [worker, handleSyncOfflineQueue]);
 
   useEffect(() => {
     const handlePopState = (e) => {
@@ -119,32 +214,57 @@ export default function AppHome() {
     setLoadingVersions(false);
   };
   const closeChangelog = () => { if (window.history.state?.modalOpen === 'changelog') window.history.back(); else setIsChangelogOpen(false); };
-  const handlePanelClose = () => { if (window.history.state?.modalOpen === 'newProduct') window.history.back(); else setIsNewProductPanelOpen(false); setRefreshKey(prev => prev + 1); };
+  const handlePanelClose = () => {
+    if (window.history.state?.modalOpen === 'newProduct') window.history.back();
+    else setIsNewProductPanelOpen(false);
+    setRefreshKey(prev => prev + 1);
+    refreshOfflineCount();
+  };
 
   const handleLogin = async (e) => {
-    e.preventDefault(); setError('');
-    const { data, error } = await supabase.from('workers').select('*').eq('code', inputCode.trim()).eq('is_active', true).single();
-    if (error || !data) setError('Codice errato.'); else { localStorage.setItem('drestige_worker', JSON.stringify(data)); setWorker(data); }
+    e.preventDefault();
+    setError('');
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: inputCode.trim() }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result?.worker) {
+        setError(result?.error || 'Codice errato.');
+        return;
+      }
+      localStorage.setItem('drestige_worker', JSON.stringify(result.worker));
+      setWorker(result.worker);
+    } catch {
+      setError('Errore di connessione durante il login.');
+    }
   };
-  const handleLogout = () => { localStorage.removeItem('drestige_worker'); setWorker(null); setIsSidebarOpen(false); };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {}
+    localStorage.removeItem('drestige_worker');
+    setWorker(null);
+    setIsSidebarOpen(false);
+  };
 
   const handleInitialTagCapture = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
     try {
-      // 1. Configura la compressione salvavita per iOS
       const options = {
-        maxSizeMB: 1,            // Peso massimo 1MB
-        maxWidthOrHeight: 1920,  // Dimensione massima lato lungo
-        useWebWorker: true,      // Usa i worker per non bloccare la UI
-        fileType: 'image/jpeg'   // Forza JPEG (aiuta se l'iPhone passa file anomali)
+        maxSizeMB: 1,
+        maxWidthOrHeight: 1920,
+        useWebWorker: true,
+        fileType: 'image/jpeg'
       };
 
-      // 2. Comprimi il file
       const compressedFile = await imageCompression(file, options);
 
-      // 3. Ora passa il file leggero al pannello
       setCapturedTagFile(compressedFile); 
       window.history.pushState({ modalOpen: 'newProduct' }, ''); 
       setIsNewProductPanelOpen(true);
@@ -162,7 +282,6 @@ export default function AppHome() {
   if (!worker) {
     return (
       <div className="min-h-screen bg-[#09090b] relative flex flex-col items-center justify-center p-6 font-sans text-white overflow-hidden">
-        {/* Schermata di login originale intatta... */}
         <div className="absolute top-0 left-0 right-0 h-[50vh] z-0 pointer-events-none">
           <div className="absolute inset-0 bg-cover bg-center bg-no-repeat opacity-100" style={{ backgroundImage: "url('/bg.jpg')" }} />
           <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[#09090b]/80 to-[#09090b]" />
@@ -200,6 +319,29 @@ export default function AppHome() {
   return (
     <div className="min-h-screen bg-zinc-50 relative">
       <Sidebar isOpen={isSidebarOpen} onClose={closeSidebar} currentView={currentView} setCurrentView={setCurrentView} onLogout={handleLogout} onVersionClick={openChangelog} />
+
+      {(!isOnline || offlineCount > 0 || offlineSyncProgress) && (
+        <div className={`px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-3 ${!isOnline ? 'bg-amber-500 text-white' : 'bg-indigo-600 text-white'}`}>
+          <div className="flex items-center gap-2">
+            {!isOnline ? <WifiOff size={15} /> : offlineSyncProgress ? <Loader2 size={15} className="animate-spin" /> : <CloudUpload size={15} />}
+            <span>
+              {!isOnline
+                ? `Modalità Offline${offlineCount > 0 ? ` • ${offlineCount} in coda` : ' • I nuovi scatti verranno salvati in locale'}`
+                : offlineSyncProgress
+                  ? `Sincronizzazione coda offline (${offlineSyncProgress.current}/${offlineSyncProgress.total})...`
+                  : `${offlineCount} ${offlineCount === 1 ? 'prodotto' : 'prodotti'} in coda offline pronto per il caricamento`}
+            </span>
+          </div>
+          {isOnline && offlineCount > 0 && !offlineSyncProgress && (
+            <button
+              onClick={handleSyncOfflineQueue}
+              className="bg-white/20 hover:bg-white/30 px-3 py-1 rounded-full text-[11px] font-black active:scale-95 transition-all shrink-0"
+            >
+              Sincronizza ora
+            </button>
+          )}
+        </div>
+      )}
 
       <header className="px-6 pt-6 pb-2 sticky top-0 z-10 backdrop-blur-xl bg-zinc-50/90 border-b border-zinc-200/50 flex flex-col gap-3">
         <div className="flex justify-between items-end w-full">
@@ -258,12 +400,19 @@ export default function AppHome() {
         </div>
       )}
 
-      {isNewProductPanelOpen && capturedTagFile && <NewProductPanel onClose={handlePanelClose} workerId={worker.id} categories={categories} initialTagFile={capturedTagFile} />}
+      {isNewProductPanelOpen && capturedTagFile && (
+        <NewProductPanel
+          onClose={handlePanelClose}
+          workerId={worker.id}
+          categories={categories}
+          initialTagFile={capturedTagFile}
+          onOfflineQueued={refreshOfflineCount}
+        />
+      )}
       {isScannerOpen && <BarcodeScannerModal onClose={closeScanner} onScan={handleScanSuccess} />}
       
       {isChangelogOpen && (
          <div className="fixed inset-0 z-[100] bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-           {/* Modal Changelog invariato */}
            <div className="bg-white w-full max-w-md rounded-3xl overflow-hidden shadow-2xl relative animate-in zoom-in-95 duration-200 flex flex-col max-h-[80vh]">
             <header className="p-5 border-b border-zinc-100 flex justify-between items-center bg-zinc-50 sticky top-0 z-10">
               <h3 className="text-xl font-black text-zinc-900">Changelog Versioni</h3>

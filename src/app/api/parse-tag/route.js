@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import OpenAI from 'openai';
+import { requireWorkerAuth } from '../../../../lib/auth';
 
 const openai = new OpenAI({
   baseURL: 'https://api.deepseek.com', 
@@ -7,6 +8,9 @@ const openai = new OpenAI({
 });
 
 export async function POST(req) {
+  const auth = requireWorkerAuth(req);
+  if (!auth.authorized) return auth.response;
+
   try {
     const formData = await req.formData();
     const image = formData.get('image');

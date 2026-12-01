@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '../../../../lib/supabase'; // Controlla sempre i percorsi
+import { requireWorkerAuth } from '../../../../lib/auth';
 
 export async function POST(req) {
+  const auth = requireWorkerAuth(req);
+  if (!auth.authorized) return auth.response;
+
   let angle = 'sconosciuto'; // Variabile sicura per il catch
 
   try {

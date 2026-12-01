@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { requireWorkerAuth } from '../../../../lib/auth';
 import {
   extractCompositionFromDataUrls,
   extractCompositionFromImageUrls,
@@ -9,6 +10,9 @@ export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
 export async function POST(req) {
+  const auth = requireWorkerAuth(req);
+  if (!auth.authorized) return auth.response;
+
   try {
     const contentType = req.headers.get('content-type') || '';
 

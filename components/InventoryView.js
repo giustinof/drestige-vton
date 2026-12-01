@@ -1,14 +1,14 @@
 "use client"
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { PackageOpen, Sparkles, X, Edit, Trash2, CalendarDays, Loader2, Save, CheckSquare, MoreVertical, Check, Download, AlertTriangle, EyeOff, Clock, Share2, RefreshCw, CheckCheck, ChevronLeft, ChevronRight, Crop, RotateCcw, AlertCircle, MessageSquare, Wand2, CheckCircle2, Info, Eraser, Undo2, Images, ArrowLeftRight, Bookmark, TextSelect, ScanText, Copy, Camera, Plus, Tag } from 'lucide-react';
+import { PackageOpen, Sparkles, X, Edit, Trash2, CalendarDays, Loader2, Save, CheckSquare, MoreVertical, Check, Download, AlertTriangle, EyeOff, Clock, Share2, RefreshCw, CheckCheck, ChevronLeft, ChevronRight, Crop, RotateCcw, AlertCircle, MessageSquare, Wand2, CheckCircle2, Info, Eraser, Undo2, Images, ArrowLeftRight, Bookmark, TextSelect, ScanText, Copy, Camera, Plus, Tag, Globe, ExternalLink, ImagePlus, ShieldCheck, ShieldAlert, Ruler } from 'lucide-react';
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch';
 import PullToRefresh from 'react-simple-pull-to-refresh';
 import Cropper from 'react-easy-crop';
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import imageCompression from 'browser-image-compression';
-import { appendCompositionToDescription, normalizeComposition, normalizeMadeIn } from '../lib/composition';
+import { appendCompositionToDescription, normalizeComposition, normalizeMadeIn, normalizeFit } from '../lib/composition';
 
 // --- HELPER FUNCTION PER GENERARE L'IMMAGINE RITAGLIATA / CENTRATA ---
 const createImage = (url) =>
@@ -58,12 +58,31 @@ const SkeletonGrid = () => (
   </div>
 );
 
-const ACCESSORY_CATEGORIES = [
-  '5cf1ce77-c2a7-4454-b1dc-43679937c471', 
-  '6673c18d-e2c7-4a69-a067-2d0d20e9c169', 
-  'd96de87b-c5d1-4fc8-8458-7fcddecb5419', 
-  'ecb540fc-fbc7-44e1-becd-fb75a913f4a5', 
-  'ee53a790-04fb-4224-b0bd-9189df283fe9'  
+// FIX Discrepanza 2: determinazione dinamica accessori dal DB (categories.gender / requires_model)
+const isProductAccessory = (product) => {
+  if (product?.categories) {
+    if (product.categories.gender?.toLowerCase() === 'unisex') return true;
+    if (product.categories.requires_model === false) return true;
+    return false;
+  }
+  return false;
+};
+
+const ACCESSORY_ANGLES = [
+  { angle: 'front', label: 'Fronte' },
+  { angle: 'side', label: 'Lato Esterno' },
+  { angle: 'back', label: 'Retro' },
+  { angle: 'top', label: "Dall'alto" },
+  { angle: 'detail', label: 'Dettaglio / Logo' },
+  { angle: 'sole', label: 'Suola / Interno' },
+];
+
+const CLOTHING_ANGLES = [
+  { angle: 'front', label: 'Fronte (Flat Lay)' },
+  { angle: 'back', label: 'Retro (Flat Lay)' },
+  { angle: 'inner_tag', label: 'Etichetta Interna' },
+  { angle: 'detail_1', label: 'Dettaglio 1' },
+  { angle: 'detail_2', label: 'Dettaglio 2' },
 ];
 
 export default function InventoryView({ viewMode, workerId, refreshKey, searchQuery, activeFilter, scannedEan, setScannedEan, onRedoProduct, onSelectionModeChange }) {
@@ -89,7 +108,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
 
   const [contextMenu, setContextMenu] = useState({ visible: false, x: 0, y: 0, product: null });
   const [editingProduct, setEditingProduct] = useState(null);
-  const [editForm, setEditForm] = useState({ model_code: '', variant_code: '', ean: '', collection_id: '', title: '', description: '', raw_text: '', composition: '', made_in: '' });
+  const [editForm, setEditForm] = useState({ model_code: '', variant_code: '', ean: '', collection_id: '', title: '', description: '', raw_text: '', composition: '', made_in: '', fit: '', brand: '', commercial_name: '' });
   const [isUpdating, setIsUpdating] = useState(false);
 
   const [editModalPos, setEditModalPos] = useState({ x: 0, y: 0 });
@@ -110,6 +129,15 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
   const [isParsingComposition, setIsParsingComposition] = useState(false);
   const [isUploadingComposition, setIsUploadingComposition] = useState(false);
   const compositionInputRef = useRef(null);
+  const [isIdentifyingOnline, setIsIdentifyingOnline] = useState(false);
+  const [isRunningQa, setIsRunningQa] = useState(false);
+  const [isBulkQaChecking, setIsBulkQaChecking] = useState(false);
+  const [isRetryingJob, setIsRetryingJob] = useState(false);
+  const [singlePhotoModalOpen, setSinglePhotoModalOpen] = useState(false);
+  const [singlePhotoAngle, setSinglePhotoAngle] = useState('front');
+  const [isReplacingSinglePhoto, setIsReplacingSinglePhoto] = useState(false);
+  const singlePhotoInputRef = useRef(null);
+  const fullscreenReplaceInputRef = useRef(null);
   const [isBulkReparsing, setIsBulkReparsing] = useState(false);
   const [isBulkReadingText, setIsBulkReadingText] = useState(false);
 
@@ -148,18 +176,25 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     if (activeFilter === 'downloaded') return p.status === 'downloaded';
     if (p.status === 'downloaded') return false;
 
+    if (activeFilter === 'qa-alert') {
+      return (p.qa_status === 'warning' || p.qa_status === 'failed') && !p.qa_reviewed;
+    }
+
     const processed = p.product_images?.filter(img => img.type === 'processed').length || 0;
-    const raws = p.product_images?.filter(img => img.type !== 'processed').length || 0;
     if (activeFilter === 'processing' && (p.status !== 'processing' || processed > 0)) return false;
     if (activeFilter === 'done' && processed === 0) return false;
-    if (activeFilter === 'no-photo' && (processed > 0 || raws < 0)) return false;
+    // FIX Discrepanza 4: filtro "Senza Foto" pulito (senza raws < 0 sempre falso)
+    if (activeFilter === 'no-photo' && processed > 0) return false;
     return true;
   });
 
   const sortedDisplayedProducts = [...displayedProducts].sort((a, b) => {
     const aNeedsRedo = a.redo?.some(r => !r.done) ? 1 : 0;
     const bNeedsRedo = b.redo?.some(r => !r.done) ? 1 : 0;
-    return bNeedsRedo - aNeedsRedo; 
+    if (bNeedsRedo !== aNeedsRedo) return bNeedsRedo - aNeedsRedo;
+    const aQaCrit = !a.qa_reviewed && a.qa_status === 'failed' ? 2 : (!a.qa_reviewed && a.qa_status === 'warning' ? 1 : 0);
+    const bQaCrit = !b.qa_reviewed && b.qa_status === 'failed' ? 2 : (!b.qa_reviewed && b.qa_status === 'warning' ? 1 : 0);
+    return bQaCrit - aQaCrit;
   });
   
   useEffect(() => {
@@ -192,18 +227,20 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
 
     let query = supabase
       .from('products')
-      .select(`*, product_images(id, url, type, enabled, angle), collections(*), redo(*)`, { count: 'exact' })
+      .select(`*, product_images(id, url, type, enabled, angle), collections(*), categories(id, name, gender, requires_model), redo(*), processing_jobs(id, status, attempts, max_attempts, last_error)`, { count: 'exact' })
       .order('created_at', { ascending: false })
       .range(from, to);
 
     if (viewMode === 'my-products') query = query.eq('worker_id', workerId);
 
     if (searchQuery) {
-       query = query.or(`model_code.ilike.%${searchQuery}%,ean.ilike.%${searchQuery}%`);
+       query = query.or(`model_code.ilike.%${searchQuery}%,ean.ilike.%${searchQuery}%,brand.ilike.%${searchQuery}%,commercial_name.ilike.%${searchQuery}%`);
     }
 
     if (activeFilter === 'downloaded') {
        query = query.eq('status', 'downloaded');
+    } else if (activeFilter === 'qa-alert') {
+       query = query.neq('status', 'downloaded').in('qa_status', ['warning', 'failed']).eq('qa_reviewed', false);
     } else {
        query = query.neq('status', 'downloaded');
     }
@@ -397,7 +434,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         await supabase.from('products').update({ status: 'processing' }).eq('id', product.id);
 
         const rawImages = product.product_images?.filter(img => img.type === 'raw_item') || [];
-        const isAccessory = ACCESSORY_CATEGORIES.includes(product.category_id);
+        const isAccessory = isProductAccessory(product);
 
         for (const raw of rawImages) {
           const needsFlatLay = !isAccessory && (raw.angle === 'front' || raw.angle === 'back');
@@ -576,7 +613,10 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
       description: product.description || '',
       raw_text: product.raw_text || '',
       composition: product.composition || '',
-      made_in: product.made_in || ''
+      made_in: product.made_in || '',
+      fit: product.fit || '',
+      brand: product.brand || '',
+      commercial_name: product.commercial_name || ''
     }); 
     setEditingProduct(product); 
     setEditModalPos({ x: 0, y: 0 }); 
@@ -739,7 +779,8 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
       const nextDescription = appendCompositionToDescription(
         selectedProduct.description || '',
         nextComposition,
-        nextMadeIn
+        nextMadeIn,
+        selectedProduct.fit || ''
       );
 
       const { error } = await supabase.from('products').update({
@@ -849,7 +890,12 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
           nextComposition = parsed.composition || nextComposition;
           nextMadeIn = parsed.made_in || nextMadeIn;
           if (nextComposition || nextMadeIn) {
-            nextDescription = appendCompositionToDescription(nextDescription, nextComposition, nextMadeIn);
+            nextDescription = appendCompositionToDescription(
+              nextDescription,
+              nextComposition,
+              nextMadeIn,
+              selectedProduct.fit || ''
+            );
             await supabase.from('products').update({
               composition: nextComposition || null,
               made_in: nextMadeIn || null,
@@ -893,6 +939,369 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     } finally {
       setIsUploadingComposition(false);
       e.target.value = null;
+    }
+  };
+
+  const handleRetryProductPipeline = async () => {
+    if (!selectedProduct) return;
+    setIsRetryingJob(true);
+    try {
+      const response = await fetch('/api/process-queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: selectedProduct.id, force: true }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result?.error || 'Errore rilancio elaborazione');
+
+      const { data: refreshed } = await supabase
+        .from('products')
+        .select(`*, product_images(id, url, type, enabled, angle), collections(*), categories(id, name, gender, requires_model), redo(*), processing_jobs(id, status, attempts, max_attempts, last_error)`)
+        .eq('id', selectedProduct.id)
+        .single();
+
+      if (refreshed) {
+        setSelectedProduct(refreshed);
+        setProducts(prev => prev.map(p => p.id === refreshed.id ? refreshed : p));
+      }
+
+      const jobRes = result?.results?.[0];
+      if (jobRes?.success) {
+        showAlert("Elaborazione completata", "Tutti gli step mancanti del prodotto sono stati completati con successo.", "success");
+      } else {
+        showAlert("Ritentativo parziale", jobRes?.error || "Alcuni step hanno riscontrato un errore e verranno ritentati.", "info");
+      }
+    } catch (err) {
+      console.error("Errore retry pipeline:", err);
+      showAlert("Errore", err.message || "Impossibile rilanciare l'elaborazione.", "error");
+    } finally {
+      setIsRetryingJob(false);
+    }
+  };
+
+  const handleIdentifyAndRefreshSeo = async () => {
+    if (!selectedProduct) return;
+    setIsIdentifyingOnline(true);
+    try {
+      const categoryName = selectedProduct.categories?.name || '';
+      const tagImage = selectedProduct.product_images?.find(img => img.type === 'tag');
+      const tagUrl = tagImage ? tagImage.url : '';
+      const compositionImageUrls = selectedProduct.product_images?.filter(img => img.type === 'composition_tag').map(img => img.url) || [];
+      const otherImages = selectedProduct.product_images
+        ?.filter(img => img.type === 'raw_item' || img.type === 'processed')
+        .map(img => img.url) || [];
+
+      const apiResponse = await fetch('/api/generate-seo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelCode: selectedProduct.model_code || '',
+          variantCode: selectedProduct.variant_code || '',
+          ean: selectedProduct.ean || '',
+          rawText: selectedProduct.raw_text || '',
+          categoryName,
+          isAccessory: isProductAccessory(selectedProduct),
+          tagUrl,
+          imageUrls: otherImages,
+          composition: selectedProduct.composition || '',
+          madeIn: selectedProduct.made_in || '',
+          fit: selectedProduct.fit || '',
+          compositionImageUrls,
+          brand: selectedProduct.brand || '',
+          commercialName: '',
+          identifyOnline: true,
+        }),
+      });
+
+      const parsedData = await apiResponse.json();
+      if (!apiResponse.ok) throw new Error(parsedData?.error || 'Errore ricerca online');
+
+      const updateFields = {
+        title: parsedData.title || selectedProduct.title,
+        description: parsedData.description || selectedProduct.description,
+      };
+      if (parsedData.brand) updateFields.brand = parsedData.brand;
+      if (parsedData.commercial_name) updateFields.commercial_name = parsedData.commercial_name;
+      if (parsedData.match_confidence) updateFields.match_confidence = parsedData.match_confidence;
+      if (parsedData.match_source_url) updateFields.match_source_url = parsedData.match_source_url;
+      if (parsedData.composition) updateFields.composition = parsedData.composition;
+      if (parsedData.made_in) updateFields.made_in = parsedData.made_in;
+      if (parsedData.fit) updateFields.fit = parsedData.fit;
+
+      const { error } = await supabase.from('products').update(updateFields).eq('id', selectedProduct.id);
+      if (error) throw error;
+
+      const updatedProduct = { ...selectedProduct, ...updateFields };
+      setSelectedProduct(updatedProduct);
+      setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+
+      if (editingProduct && editingProduct.id === selectedProduct.id) {
+        setEditForm(prev => ({
+          ...prev,
+          title: updateFields.title || prev.title,
+          description: updateFields.description || prev.description,
+          brand: updateFields.brand || prev.brand,
+          commercial_name: updateFields.commercial_name || prev.commercial_name,
+          composition: updateFields.composition || prev.composition,
+          made_in: updateFields.made_in || prev.made_in,
+          fit: updateFields.fit || prev.fit,
+        }));
+      }
+
+      const matchSummary = updateFields.commercial_name
+        ? `Match trovato: ${[updateFields.brand, updateFields.commercial_name].filter(Boolean).join(' ')}${updateFields.fit ? `\nVestibilità: ${updateFields.fit}` : ''}\n\nTitolo SEO aggiornato:\n${updateFields.title}`
+        : `Nessun nome commerciale univoco trovato online, ma Titolo e Descrizione SEO sono stati rigenerati.${updateFields.fit ? `\nVestibilità: ${updateFields.fit}` : ''}`;
+
+      showAlert("Identificazione & SEO Completata", matchSummary, "success");
+    } catch (err) {
+      console.error("Errore identificazione online:", err);
+      showAlert("Errore", err.message || "Impossibile completare l'identificazione online.", "error");
+    } finally {
+      setIsIdentifyingOnline(false);
+    }
+  };
+
+  const handleRunSingleQaCheck = async () => {
+    if (!selectedProduct) return;
+    setIsRunningQa(true);
+    try {
+      const response = await fetch('/api/qa-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: selectedProduct.id,
+          allowImageAutoRetry: true,
+          autoFixText: true,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.error || 'Errore controllo QA');
+
+      const { data: refreshed } = await supabase
+        .from('products')
+        .select(`*, product_images(id, url, type, enabled, angle), collections(*), categories(id, name, gender, requires_model), redo(*), processing_jobs(id, status, attempts, max_attempts, last_error)`)
+        .eq('id', selectedProduct.id)
+        .single();
+
+      if (refreshed) {
+        setSelectedProduct(refreshed);
+        setProducts(prev => prev.map(p => p.id === refreshed.id ? refreshed : p));
+        if (editingProduct && editingProduct.id === refreshed.id) {
+          setEditForm(prev => ({
+            ...prev,
+            title: refreshed.title || prev.title,
+            description: refreshed.description || prev.description,
+            fit: refreshed.fit || prev.fit,
+          }));
+        }
+      }
+
+      const alertType = data.qa_status === 'failed' ? 'error' : data.qa_status === 'warning' ? 'info' : 'success';
+      const fixesText = data.qa_report?.auto_fixes?.length
+        ? `\n\n🔧 Auto-correzioni applicate:\n• ${data.qa_report.auto_fixes.join('\n• ')}`
+        : '';
+
+      showAlert(
+        `Controllo QA: ${data.qa_score}/100`,
+        `${data.qa_report?.summary || 'Controllo completato.'}${fixesText}`,
+        alertType
+      );
+    } catch (err) {
+      console.error("Errore controllo QA:", err);
+      showAlert("Errore QA", err.message || "Impossibile eseguire il controllo anti-allucinazioni.", "error");
+    } finally {
+      setIsRunningQa(false);
+    }
+  };
+
+  const handleApproveQa = async () => {
+    if (!selectedProduct) return;
+    try {
+      const { error } = await supabase
+        .from('products')
+        .update({ qa_reviewed: true })
+        .eq('id', selectedProduct.id);
+      if (error) throw error;
+
+      const updated = { ...selectedProduct, qa_reviewed: true };
+      setSelectedProduct(updated);
+      setProducts(prev => prev.map(p => p.id === updated.id ? updated : p));
+      showAlert("Prodotto Approvato", "Gli avvisi QA sono stati contrassegnati come verificati.", "success");
+    } catch (err) {
+      console.error("Errore approvazione QA:", err);
+      showAlert("Errore", "Impossibile aggiornare lo stato di revisione QA.", "error");
+    }
+  };
+
+  const handleBulkQaCheck = async () => {
+    setIsBulkActionsMenuOpen(false);
+    if (selectedItemIds.length === 0) return;
+
+    setIsBulkQaChecking(true);
+    setProcessQueue({ active: true, total: selectedItemIds.length, current: 0, success: 0, fail: 0 });
+    setIsSelectionMode(false);
+
+    const itemsToCheck = [...selectedItemIds];
+    setSelectedItemIds([]);
+    setLastSelectedId(null);
+
+    let passedCount = 0;
+    let flaggedCount = 0;
+    let errorCount = 0;
+
+    for (let i = 0; i < itemsToCheck.length; i++) {
+      const productId = itemsToCheck[i];
+      try {
+        const res = await fetch('/api/qa-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productId,
+            allowImageAutoRetry: true,
+            autoFixText: true,
+          }),
+        });
+        if (!res.ok) throw new Error('Errore QA API');
+        const data = await res.json();
+        if (data.qa_status === 'warning' || data.qa_status === 'failed') {
+          flaggedCount++;
+        } else {
+          passedCount++;
+        }
+      } catch {
+        errorCount++;
+      }
+
+      setProcessQueue(prev => ({
+        ...prev,
+        current: i + 1,
+        success: passedCount + flaggedCount,
+        fail: errorCount,
+      }));
+    }
+
+    await fetchData();
+    setProcessQueue(prev => ({ ...prev, active: false }));
+    setIsBulkQaChecking(false);
+    showAlert(
+      "Controllo QA Massivo Terminato",
+      `✅ Verificati / Auto-corretti: ${passedCount}\n⚠️ Con anomalie da controllare: ${flaggedCount}${errorCount > 0 ? `\n❌ Errori: ${errorCount}` : ''}`,
+      flaggedCount > 0 ? 'info' : 'success'
+    );
+  };
+
+  const handleAddOrReplaceSinglePhoto = async (file, targetAngle, fromFullscreen = false) => {
+    if (!file || !selectedProduct || !targetAngle) return;
+    setIsReplacingSinglePhoto(true);
+    try {
+      const compressedFile = await imageCompression(file, {
+        maxSizeMB: 1,
+        maxWidthOrHeight: 1920,
+        useWebWorker: true,
+        fileType: 'image/jpeg',
+      });
+
+      // 1. Rimuovi SOLO le vecchie foto (raw_item e processed) dello stesso angolo
+      const oldAngleImages = (selectedProduct.product_images || []).filter(
+        img => img.angle === targetAngle && (img.type === 'raw_item' || img.type === 'processed')
+      );
+
+      if (oldAngleImages.length > 0) {
+        const oldPaths = oldAngleImages
+          .map(img => {
+            try { return img.url.split('/product-images/')[1]; } catch { return null; }
+          })
+          .filter(Boolean);
+
+        if (oldPaths.length > 0) {
+          await supabase.storage.from('product-images').remove(oldPaths);
+        }
+        await supabase.from('product_images').delete().in('id', oldAngleImages.map(i => i.id));
+      }
+
+      // 2. Carica la nuova foto grezza
+      const fileName = `${selectedProduct.id}_raw_item_${targetAngle}_${Date.now()}.jpg`;
+      const filePath = `${selectedProduct.id}/${fileName}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('product-images')
+        .upload(filePath, compressedFile, { contentType: 'image/jpeg' });
+      if (uploadError) throw uploadError;
+
+      const { data: { publicUrl } } = supabase.storage
+        .from('product-images')
+        .getPublicUrl(filePath);
+
+      const { data: insertedRaw, error: insertRawErr } = await supabase
+        .from('product_images')
+        .insert([{
+          product_id: selectedProduct.id,
+          url: publicUrl,
+          type: 'raw_item',
+          angle: targetAngle,
+        }])
+        .select('id, url, type, enabled, angle')
+        .single();
+      if (insertRawErr) throw insertRawErr;
+
+      // 3. Elabora SOLO questo angolo con Photoroom
+      const isAccessory = isProductAccessory(selectedProduct);
+      const needsFlatLay = !isAccessory && (targetAngle === 'front' || targetAngle === 'back');
+      const endpoint = needsFlatLay ? '/api/generate-flatlay' : '/api/generate-product-bg';
+
+      const apiResponse = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: selectedProduct.id,
+          garmentImageUrl: publicUrl,
+          angle: targetAngle,
+        }),
+      });
+
+      const apiData = await apiResponse.json();
+      if (!apiResponse.ok) throw new Error(apiData?.error || 'Errore elaborazione Photoroom');
+
+      const newProcessedImg = apiData.image || {
+        id: apiData.id || `proc_${Date.now()}`,
+        url: apiData.url,
+        type: 'processed',
+        enabled: true,
+        angle: targetAngle,
+      };
+
+      const remainingImages = (selectedProduct.product_images || []).filter(
+        img => !(img.angle === targetAngle && (img.type === 'raw_item' || img.type === 'processed'))
+      );
+      const updatedImages = [...remainingImages, insertedRaw, newProcessedImg];
+
+      await supabase
+        .from('products')
+        .update({ status: 'completed', processing_error: null })
+        .eq('id', selectedProduct.id);
+
+      const updatedProduct = {
+        ...selectedProduct,
+        status: 'completed',
+        processing_error: null,
+        product_images: updatedImages,
+      };
+      setSelectedProduct(updatedProduct);
+      setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+      setSinglePhotoModalOpen(false);
+
+      if (fromFullscreen) {
+        setFullscreenImage(newProcessedImg);
+      }
+
+      showAlert("Foto aggiornata", `La foto "${targetAngle}" è stata caricata ed elaborata con successo senza toccare gli altri scatti.`, "success");
+    } catch (err) {
+      console.error("Errore aggiunta/sostituzione singola foto:", err);
+      showAlert("Errore", err.message || "Impossibile sostituire questa foto.", "error");
+    } finally {
+      setIsReplacingSinglePhoto(false);
     }
   };
 
@@ -1053,12 +1462,19 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
           body: JSON.stringify({
             modelCode: product.model_code || '',
             variantCode: product.variant_code || '',
+            ean: product.ean || '',
+            rawText: product.raw_text || '',
             categoryName: categoryName,
+            isAccessory: isProductAccessory(product),
             tagUrl: tagUrl,
             imageUrls: otherImages,
             composition: product.composition || '',
             madeIn: product.made_in || '',
+            fit: product.fit || '',
             compositionImageUrls,
+            brand: product.brand || '',
+            commercialName: product.commercial_name || '',
+            identifyOnline: !product.commercial_name,
           })
         });
 
@@ -1072,6 +1488,11 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
           };
           if (parsedData.composition) updateFields.composition = parsedData.composition;
           if (parsedData.made_in) updateFields.made_in = parsedData.made_in;
+          if (parsedData.fit) updateFields.fit = parsedData.fit;
+          if (parsedData.brand) updateFields.brand = parsedData.brand;
+          if (parsedData.commercial_name) updateFields.commercial_name = parsedData.commercial_name;
+          if (parsedData.match_confidence) updateFields.match_confidence = parsedData.match_confidence;
+          if (parsedData.match_source_url) updateFields.match_source_url = parsedData.match_source_url;
 
           const { error } = await supabase.from('products').update(updateFields).eq('id', product.id);
 
@@ -1110,7 +1531,8 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
       const blob = await getCroppedImg(fullscreenImage.url, croppedAreaPixels, '#ffffff');
       const oldUrlParts = fullscreenImage.url.split('/product-images/');
       const oldPath = oldUrlParts.length > 1 ? oldUrlParts[1] : null;
-      const newFileName = `${Date.now()}_edited.jpg`;
+      // FIX Discrepanza 3: salva il file ritagliato dentro la cartella {productId}/
+      const newFileName = `${selectedProduct.id}/${selectedProduct.id}_edited_${Date.now()}.jpg`;
 
       const { data: uploadData, error: uploadError } = await supabase.storage
         .from('product-images')
@@ -1197,7 +1619,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         
         if (processedImages.length === 0) continue; 
 
-        const isAccessory = ACCESSORY_CATEGORIES.includes(product.category_id);
+        const isAccessory = isProductAccessory(product);
         const targetOrder = isAccessory ? accessoryOrder : apparelOrder;
 
         processedImages.sort((a, b) => {
@@ -1277,6 +1699,9 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     setIsUpdating(true);
     const cleanComposition = normalizeComposition(editForm.composition) || null;
     const cleanMadeIn = normalizeMadeIn(editForm.made_in) || null;
+    const cleanFit = normalizeFit(editForm.fit) || null;
+    const cleanBrand = (editForm.brand || '').trim() || null;
+    const cleanCommercialName = (editForm.commercial_name || '').trim() || null;
     const { error } = await supabase.from('products').update({
       model_code: editForm.model_code,
       variant_code: editForm.variant_code,
@@ -1286,6 +1711,9 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
       description: editForm.description,
       composition: cleanComposition,
       made_in: cleanMadeIn,
+      fit: cleanFit,
+      brand: cleanBrand,
+      commercial_name: cleanCommercialName,
     }).eq('id', editingProduct.id);
     setIsUpdating(false);
     if (!error) {
@@ -1293,6 +1721,9 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         ...editForm,
         composition: cleanComposition,
         made_in: cleanMadeIn,
+        fit: cleanFit,
+        brand: cleanBrand,
+        commercial_name: cleanCommercialName,
       };
       setProducts(prev => prev.map(p => {
         if (p.id === editingProduct.id) {
@@ -1455,7 +1886,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
            <div className="flex justify-between items-center mb-2">
               <h4 className="text-sm font-bold flex items-center gap-2">
                 <Loader2 size={14} className="animate-spin text-emerald-500" />
-                {isBulkReadingText ? 'Estrazione in corso...' : 'Elaborazione in corso...'}
+                {isBulkReadingText ? 'Estrazione in corso...' : isBulkQaChecking ? 'Controllo Anti-Allucinazioni QA...' : 'Elaborazione in corso...'}
               </h4>
               <span className="text-xs font-medium text-zinc-500">
                 {processQueue.current} / {processQueue.total}
@@ -1515,6 +1946,9 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                     </button>
                     <button onClick={handleBulkReprocessPhotos} disabled={processQueue.active} className="flex items-center gap-3 w-full p-3 rounded-xl hover:bg-zinc-50 text-sm font-semibold text-zinc-700 transition-colors disabled:opacity-50 text-left">
                       <Images size={16} /> Rielabora Foto AI
+                    </button>
+                    <button onClick={handleBulkQaCheck} disabled={isBulkQaChecking || processQueue.active} className="flex items-center gap-3 w-full p-3 rounded-xl hover:bg-emerald-50 text-sm font-semibold text-emerald-700 transition-colors disabled:opacity-50 text-left">
+                      {isBulkQaChecking ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />} Controllo QA Anti-Allucinazioni
                     </button>
                   </div>
                 </>
@@ -1576,6 +2010,30 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                       {hasActiveRedo && !isSelected && (
                         <div className="absolute top-3 left-3 bg-orange-500 text-white text-[10px] tracking-wider font-black px-2 py-1 rounded-md z-1 shadow-sm flex items-center gap-1">
                           <RotateCcw size={10} strokeWidth={3} /> DA RIFARE
+                        </div>
+                      )}
+
+                      {product.processing_error && !hasActiveRedo && !isSelected && (
+                        <div className="absolute top-3 left-3 bg-red-600 text-white text-[10px] tracking-wider font-black px-2 py-1 rounded-md z-1 shadow-sm flex items-center gap-1">
+                          <AlertTriangle size={10} strokeWidth={3} /> ERRORE AI
+                        </div>
+                      )}
+
+                      {!product.processing_error && !hasActiveRedo && !isSelected && !product.qa_reviewed && product.qa_status === 'failed' && (
+                        <div className="absolute top-3 left-3 bg-rose-600 text-white text-[10px] tracking-wider font-black px-2 py-1 rounded-md z-1 shadow-sm flex items-center gap-1">
+                          <ShieldAlert size={10} strokeWidth={3} /> QA CRITICO
+                        </div>
+                      )}
+
+                      {!product.processing_error && !hasActiveRedo && !isSelected && !product.qa_reviewed && product.qa_status === 'warning' && (
+                        <div className="absolute top-3 left-3 bg-amber-500 text-white text-[10px] tracking-wider font-black px-2 py-1 rounded-md z-1 shadow-sm flex items-center gap-1">
+                          <ShieldAlert size={10} strokeWidth={3} /> VERIFICA QA
+                        </div>
+                      )}
+
+                      {!product.processing_error && !hasActiveRedo && !isSelected && (product.qa_reviewed || product.qa_status === 'passed' || product.qa_status === 'auto_fixed') && (
+                        <div className="absolute bottom-[58px] right-3 bg-emerald-600/90 text-white p-1 rounded-full z-1 shadow-sm" title="Verificato dal Controllore QA">
+                          <ShieldCheck size={12} strokeWidth={2.5} />
                         </div>
                       )}
 
@@ -1699,7 +2157,34 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                 <div><label className="text-xs font-bold text-zinc-500 uppercase ml-1 mb-1 block">Stagione</label>
                   <select value={editForm.collection_id} onChange={e => setEditForm({...editForm, collection_id: e.target.value})} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none appearance-none"><option value="" disabled>Nessuna stagione</option>{seasons.map(s => <option key={s.id} value={s.id}>{s.collection}</option>)}</select>
                 </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-zinc-500 uppercase ml-1 mb-1 block">Brand</label>
+                    <input type="text" placeholder="Es. Nike" value={editForm.brand} onChange={e => setEditForm({...editForm, brand: e.target.value})} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-zinc-500 uppercase ml-1 mb-1 block">Nome Modello</label>
+                    <input type="text" placeholder="Es. Air Force 1" value={editForm.commercial_name} onChange={e => setEditForm({...editForm, commercial_name: e.target.value})} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none" />
+                  </div>
+                </div>
                 <div><label className="text-xs font-bold text-zinc-500 uppercase ml-1 mb-1 block">Titolo SEO</label><input type="text" value={editForm.title} onChange={e => setEditForm({...editForm, title: e.target.value})} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none" /></div>
+                <div>
+                  <label className="text-xs font-bold text-zinc-500 uppercase ml-1 mb-1 block">Vestibilità</label>
+                  <input
+                    type="text"
+                    placeholder="Es. Regular fit / Slim fit / Oversize"
+                    value={editForm.fit}
+                    onChange={e => {
+                      const nextFit = e.target.value;
+                      setEditForm(prev => ({
+                        ...prev,
+                        fit: nextFit,
+                        description: appendCompositionToDescription(prev.description, prev.composition, prev.made_in, nextFit),
+                      }));
+                    }}
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none"
+                  />
+                </div>
                 <div>
                   <label className="text-xs font-bold text-zinc-500 uppercase ml-1 mb-1 block">Composizione</label>
                   <input
@@ -1711,7 +2196,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                       setEditForm(prev => ({
                         ...prev,
                         composition: nextComp,
-                        description: appendCompositionToDescription(prev.description, nextComp, prev.made_in),
+                        description: appendCompositionToDescription(prev.description, nextComp, prev.made_in, prev.fit),
                       }));
                     }}
                     className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none"
@@ -1728,7 +2213,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                       setEditForm(prev => ({
                         ...prev,
                         made_in: nextMadeIn,
-                        description: appendCompositionToDescription(prev.description, prev.composition, nextMadeIn),
+                        description: appendCompositionToDescription(prev.description, prev.composition, nextMadeIn, prev.fit),
                       }));
                     }}
                     className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-zinc-900 font-medium focus:ring-2 focus:ring-zinc-900 outline-none"
@@ -1874,12 +2359,60 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                               </div>
                             )}
 
+                            {(selectedProduct.processing_error || selectedProduct.processing_jobs?.some(j => j.status === 'failed')) && (
+                              <div className="bg-red-50 border border-red-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="flex items-start gap-2.5">
+                                  <AlertTriangle className="text-red-500 mt-0.5 flex-shrink-0" size={18} />
+                                  <div>
+                                    <h4 className="text-red-900 font-bold text-sm">Errore elaborazione in coda</h4>
+                                    <p className="text-red-700 text-xs mt-0.5 break-words">
+                                      {selectedProduct.processing_error || selectedProduct.processing_jobs?.find(j => j.status === 'failed')?.last_error || "Alcuni step AI non sono andati a buon fine."}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={handleRetryProductPipeline}
+                                  disabled={isRetryingJob}
+                                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 active:scale-95 transition-all disabled:opacity-50 shrink-0"
+                                >
+                                  {isRetryingJob ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                                  {isRetryingJob ? 'Elaborazione...' : 'Riprova Elaborazione'}
+                                </button>
+                              </div>
+                            )}
+
                             <section className="bg-white p-5 rounded-2xl border border-zinc-100 shadow-sm space-y-3">
-                              <h3 className="font-black text-lg text-zinc-900 leading-tight">{selectedProduct.title || "Generazione titolo in corso..."}</h3>
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <h3 className="font-black text-lg text-zinc-900 leading-tight">{selectedProduct.title || "Generazione titolo in corso..."}</h3>
+                                {(selectedProduct.brand || selectedProduct.commercial_name) && (
+                                  <div className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                    <Globe size={12} className="text-emerald-600" />
+                                    <span>{[selectedProduct.brand, selectedProduct.commercial_name].filter(Boolean).join(' ')}</span>
+                                    {selectedProduct.match_source_url && (
+                                      <a
+                                        href={selectedProduct.match_source_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={e => e.stopPropagation()}
+                                        className="text-emerald-700 hover:text-emerald-950 ml-0.5"
+                                        title="Apri fonte match online"
+                                      >
+                                        <ExternalLink size={12} />
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                               <p className="text-sm text-zinc-600 leading-relaxed whitespace-pre-line">{selectedProduct.description || "L'Intelligenza Artificiale sta scrivendo la descrizione di questo prodotto. Potrebbe volerci qualche istante."}</p>
 
-                              {(selectedProduct.composition || selectedProduct.made_in) && (
+                              {(selectedProduct.fit || selectedProduct.composition || selectedProduct.made_in) && (
                                 <div className="flex flex-wrap gap-2 pt-1">
+                                  {selectedProduct.fit && (
+                                    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                      <Ruler size={12} /> Vestibilità: {selectedProduct.fit}
+                                    </span>
+                                  )}
                                   {selectedProduct.composition && (
                                     <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-700 border border-zinc-200">
                                       <Tag size={12} /> Composizione: {selectedProduct.composition}
@@ -1924,7 +2457,168 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                     Rileggi Composizione (AI)
                                   </button>
                                 )}
+
+                                <button
+                                  type="button"
+                                  onClick={handleIdentifyAndRefreshSeo}
+                                  disabled={isIdentifyingOnline}
+                                  className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 active:scale-95 transition-all disabled:opacity-50"
+                                >
+                                  {isIdentifyingOnline ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />}
+                                  {isIdentifyingOnline ? 'Ricerca online...' : 'Identifica Online + SEO'}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const defaultAngle = isProductAccessory(selectedProduct) ? 'front' : 'back';
+                                    setSinglePhotoAngle(defaultAngle);
+                                    setSinglePhotoModalOpen(!singlePhotoModalOpen);
+                                  }}
+                                  disabled={isReplacingSinglePhoto}
+                                  className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-zinc-100 text-zinc-800 hover:bg-zinc-200 active:scale-95 transition-all disabled:opacity-50"
+                                >
+                                  {isReplacingSinglePhoto ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
+                                  {isReplacingSinglePhoto ? 'Elaborazione foto...' : '+ Aggiungi / Sostituisci Foto'}
+                                </button>
                               </div>
+
+                              {singlePhotoModalOpen && (
+                                <div className="mt-2 p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 animate-in fade-in">
+                                  <select
+                                    value={singlePhotoAngle}
+                                    onChange={e => setSinglePhotoAngle(e.target.value)}
+                                    className="flex-1 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-800 outline-none focus:ring-2 focus:ring-zinc-900"
+                                  >
+                                    {(isProductAccessory(selectedProduct) ? ACCESSORY_ANGLES : CLOTHING_ANGLES).map(a => (
+                                      <option key={a.angle} value={a.angle}>{a.label}</option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    ref={singlePhotoInputRef}
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = null;
+                                      if (f) handleAddOrReplaceSinglePhoto(f, singlePhotoAngle, false);
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => singlePhotoInputRef.current?.click()}
+                                    disabled={isReplacingSinglePhoto}
+                                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-bold hover:bg-zinc-800 active:scale-95 transition-all disabled:opacity-50"
+                                  >
+                                    {isReplacingSinglePhoto ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                                    Scatta / Carica Foto
+                                  </button>
+                                </div>
+                              )}
+                            </section>
+
+                            {/* PANNELLO MEGA CONTROLLORE ANTI-ALLUCINAZIONI (QA) */}
+                            <section className={`p-5 rounded-2xl border shadow-sm space-y-3 ${
+                              !selectedProduct.qa_reviewed && selectedProduct.qa_status === 'failed'
+                                ? 'bg-rose-50/70 border-rose-200'
+                                : !selectedProduct.qa_reviewed && selectedProduct.qa_status === 'warning'
+                                  ? 'bg-amber-50/70 border-amber-200'
+                                  : selectedProduct.qa_status === 'passed' || selectedProduct.qa_status === 'auto_fixed' || selectedProduct.qa_reviewed
+                                    ? 'bg-emerald-50/40 border-emerald-200'
+                                    : 'bg-white border-zinc-100'
+                            }`}>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  {(!selectedProduct.qa_reviewed && (selectedProduct.qa_status === 'failed' || selectedProduct.qa_status === 'warning')) ? (
+                                    <ShieldAlert size={18} className={selectedProduct.qa_status === 'failed' ? 'text-rose-600' : 'text-amber-600'} />
+                                  ) : (
+                                    <ShieldCheck size={18} className={selectedProduct.qa_status ? 'text-emerald-600' : 'text-zinc-400'} />
+                                  )}
+                                  <h4 className="font-bold text-sm text-zinc-900">
+                                    Controllo Anti-Allucinazioni (QA)
+                                  </h4>
+                                  {typeof selectedProduct.qa_score === 'number' && (
+                                    <span className={`text-[11px] font-black px-2 py-0.5 rounded-full ${
+                                      selectedProduct.qa_score >= 85
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : selectedProduct.qa_score >= 70
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-rose-100 text-rose-800'
+                                    }`}>
+                                      {selectedProduct.qa_score}/100
+                                    </span>
+                                  )}
+                                  {selectedProduct.qa_reviewed && (
+                                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                                      Approvato da operatore
+                                    </span>
+                                  )}
+                                  {!selectedProduct.qa_reviewed && selectedProduct.qa_status === 'auto_fixed' && (
+                                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                                      Auto-Corretto
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  {!selectedProduct.qa_reviewed && (selectedProduct.qa_status === 'warning' || selectedProduct.qa_status === 'failed') && (
+                                    <button
+                                      type="button"
+                                      onClick={handleApproveQa}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 active:scale-95 transition-all"
+                                    >
+                                      <Check size={14} strokeWidth={2.5} /> Approva QA
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={handleRunSingleQaCheck}
+                                    disabled={isRunningQa}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-bold hover:bg-zinc-800 active:scale-95 transition-all disabled:opacity-50"
+                                  >
+                                    {isRunningQa ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}
+                                    {isRunningQa ? 'Analisi QA...' : selectedProduct.qa_report ? 'Riesegui QA' : 'Esegui Controllo QA'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <p className="text-xs text-zinc-700 leading-relaxed">
+                                {selectedProduct.qa_report?.summary || "Verifica forense automatica di coerenza tra scatti reali, foto AI, composizione, Made in, vestibilità e testi SEO."}
+                              </p>
+
+                              {selectedProduct.qa_report?.auto_fixes?.length > 0 && (
+                                <div className="space-y-1 pt-1">
+                                  {selectedProduct.qa_report.auto_fixes.map((fix, idx) => (
+                                    <p key={idx} className="text-xs font-medium text-emerald-800 flex items-start gap-1.5">
+                                      <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" />
+                                      <span>{fix}</span>
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+
+                              {!selectedProduct.qa_reviewed && (
+                                <>
+                                  {selectedProduct.qa_report?.text_issues?.length > 0 && (
+                                    <div className="space-y-1 pt-1">
+                                      {selectedProduct.qa_report.text_issues.map((iss, idx) => (
+                                        <p key={idx} className="text-xs font-medium text-amber-900 flex items-start gap-1.5">
+                                          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-600" />
+                                          <span>{iss}</span>
+                                        </p>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {selectedProduct.qa_report?.image_checks?.filter(c => c.status !== 'passed' && c.issues?.length > 0).map((chk, idx) => (
+                                    <p key={idx} className="text-xs font-medium text-rose-900 flex items-start gap-1.5">
+                                      <AlertTriangle size={13} className="mt-0.5 shrink-0 text-rose-600" />
+                                      <span><strong>Foto {chk.angle}:</strong> {chk.issues.join(' • ')}</span>
+                                    </p>
+                                  ))}
+                                </>
+                              )}
                             </section>
 
                             <section>
@@ -1934,10 +2628,21 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                 </div>
                                 {selectedProduct.product_images?.filter(img => img.type === 'processed').length > 0 ? (
                                     <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                                        {selectedProduct.product_images.filter(img => img.type === 'processed').map((img, i) => (
+                                        {selectedProduct.product_images.filter(img => img.type === 'processed').map((img, i) => {
+                                          const angleQa = !selectedProduct.qa_reviewed
+                                            ? selectedProduct.qa_report?.image_checks?.find(c => c.angle === img.angle && c.status !== 'passed')
+                                            : null;
+
+                                          return (
                                             <div 
                                               key={i} 
-                                              className={`relative aspect-[3/4] bg-white rounded-2xl overflow-hidden shadow-sm border border-zinc-100 cursor-zoom-in active:opacity-75 transition-all select-none ${img.enabled === false ? 'grayscale opacity-50' : ''}`}
+                                              className={`relative aspect-[3/4] bg-white rounded-2xl overflow-hidden shadow-sm border cursor-zoom-in active:opacity-75 transition-all select-none ${
+                                                angleQa
+                                                  ? angleQa.status === 'failed'
+                                                    ? 'border-rose-500 ring-2 ring-rose-500/40'
+                                                    : 'border-amber-400 ring-2 ring-amber-400/40'
+                                                  : 'border-zinc-100'
+                                              } ${img.enabled === false ? 'grayscale opacity-50' : ''}`}
                                               onClick={() => handleImgClick(img)}
                                               onTouchStart={(e) => handleImgTouchStart(e, img)}
                                               onTouchEnd={handleImgTouchEnd}
@@ -1945,8 +2650,17 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                               onContextMenu={(e) => { e.preventDefault(); toggleImageEnabled(img); }}
                                             >
                                                 <img src={img.url} className="w-full h-full object-cover pointer-events-none" />
+                                                {angleQa && (
+                                                  <div className={`absolute top-2 left-2 right-2 px-2 py-1 rounded-lg text-[10px] font-bold text-white shadow-md flex items-center gap-1 pointer-events-none ${
+                                                    angleQa.status === 'failed' ? 'bg-rose-600/95' : 'bg-amber-600/95'
+                                                  }`}>
+                                                    <ShieldAlert size={11} className="shrink-0" />
+                                                    <span className="truncate">{angleQa.issues?.[0] || 'Verifica foto'}</span>
+                                                  </div>
+                                                )}
                                             </div>
-                                        ))}
+                                          );
+                                        })}
                                     </div>
                                 ) : (
                                     <div className="p-6 bg-white border border-zinc-100 rounded-2xl text-center flex flex-col items-center justify-center gap-2">
@@ -2122,6 +2836,31 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                   </button>
                 )}
                 
+                {(fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') && fullscreenImage.angle && (
+                  <>
+                    <input
+                      ref={fullscreenReplaceInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = null;
+                        if (f) handleAddOrReplaceSinglePhoto(f, fullscreenImage.angle, true);
+                      }}
+                    />
+                    <button
+                      onClick={() => fullscreenReplaceInputRef.current?.click()}
+                      disabled={isReplacingSinglePhoto}
+                      className="flex items-center gap-2 bg-amber-600/90 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-amber-700 active:scale-95 transition-all shadow-lg w-max disabled:opacity-50"
+                    >
+                      {isReplacingSinglePhoto ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
+                      {isReplacingSinglePhoto ? 'Sostituzione...' : 'Sostituisci solo questa foto'}
+                    </button>
+                  </>
+                )}
+
                 <button 
                   onClick={() => setIsEditingImage(true)}
                   className="flex items-center gap-2 bg-white/10 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-white/20 active:scale-95 transition-all shadow-lg w-max"

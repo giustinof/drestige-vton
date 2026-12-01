@@ -1,15 +1,16 @@
 "use client"
 import { useState, useEffect, useRef } from 'react';
-import { Camera, X, Loader2, Check, Info, Plus, RefreshCw, Tag, Sparkles } from 'lucide-react';
+import { Camera, X, Loader2, Check, Info, Plus, RefreshCw, Tag, Sparkles, WifiOff, Globe, AlertTriangle, RotateCcw, Ruler } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { lookupModelCompositionDefaults } from '../lib/modelCompositionLookup';
-import { normalizeComposition, normalizeMadeIn } from '../lib/composition';
+import { lookupModelDefaults, findDuplicateProduct } from '../lib/modelCompositionLookup';
+import { enqueueOfflineProduct } from '../lib/offlineQueue';
+import { submitProductToSupabase } from '../lib/syncOfflineQueue';
 import imageCompression from 'browser-image-compression';
 
-export default function NewProductPanel({ onClose, workerId, categories, initialTagFile }) {
-  const [productImages, setProductImages] = useState([]); 
+export default function NewProductPanel({ onClose, workerId, categories, initialTagFile, onOfflineQueued }) {
+  const [productImages, setProductImages] = useState([]);
   const [compositionImages, setCompositionImages] = useState([]);
-  
+
   const [formData, setFormData] = useState({
     model_code: '',
     variant_code: '',
@@ -17,21 +18,40 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
     category_id: '',
     raw_text: '',
     composition: '',
-    made_in: ''
+    made_in: '',
+    fit: '',
+    brand: '',
+    commercial_name: '',
   });
-  
+
   const [seasons, setSeasons] = useState([]);
   const [selectedSeason, setSelectedSeason] = useState('');
 
+  const [isOffline, setIsOffline] = useState(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [isOcrProcessing, setIsOcrProcessing] = useState(true);
   const [isCompositionProcessing, setIsCompositionProcessing] = useState(false);
   const [compositionError, setCompositionError] = useState('');
-  const [autofilledFrom, setAutofilledFrom] = useState(null);
-  const userTouchedCompositionRef = useRef({ composition: false, made_in: false });
+  const [autofilledInfo, setAutofilledInfo] = useState(null);
+  const [duplicateAlert, setDuplicateAlert] = useState(null);
+  const [replaceProductId, setReplaceProductId] = useState(null);
+  const [replaceProductLabel, setReplaceProductLabel] = useState('');
+  const dismissedDuplicateKeyRef = useRef('');
   const [isSaving, setIsSaving] = useState(false);
 
+  const userTouchedRef = useRef({
+    composition: false,
+    made_in: false,
+    fit: false,
+    category_id: false,
+    collection_id: false,
+    brand: false,
+    commercial_name: false,
+  });
+
   const isAccessory = categories.find(c => c.id === formData.category_id)?.gender?.toLowerCase() === 'unisex';
-  
+
   const accessoryPoses = [
     { angle: 'front', label: 'Fronte' },
     { angle: 'side', label: 'Lato Esterno' },
@@ -49,39 +69,77 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
     { angle: 'detail_2', label: 'Dettaglio 2', required: false }
   ];
 
-  // 0. Fetch Stagioni
+  // Monitor stato rete
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // 0. Fetch Stagioni (con cache offline in localStorage)
   useEffect(() => {
     const fetchSeasons = async () => {
-      const { data, error } = await supabase
-        .from('collections')
-        .select('*')
-        .order('created_at', { ascending: false });
-      
-      if (!error && data && data.length > 0) {
-        setSeasons(data);
-        setSelectedSeason(data[0].id); 
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw new Error('offline');
+        }
+        const { data, error } = await supabase
+          .from('collections')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (!error && data && data.length > 0) {
+          setSeasons(data);
+          setSelectedSeason(prev => prev || data[0].id);
+          try {
+            localStorage.setItem('drestige_cached_seasons', JSON.stringify(data));
+          } catch {}
+          return;
+        }
+      } catch {
+        // Fallback cache locale se offline
       }
+
+      try {
+        const cached = localStorage.getItem('drestige_cached_seasons');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setSeasons(parsed);
+            setSelectedSeason(prev => prev || parsed[0].id);
+          }
+        }
+      } catch {}
     };
     fetchSeasons();
   }, []);
 
-  // 1. OCR Iniziale
+  // 1. OCR Iniziale (saltato gentilmente se offline)
   useEffect(() => {
     const processTag = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsOcrProcessing(false);
+        return;
+      }
+
       try {
         const payload = new FormData();
         payload.append('image', initialTagFile);
         const response = await fetch('/api/parse-tag', { method: 'POST', body: payload });
         if (!response.ok) throw new Error('Errore OCR');
         const data = await response.json();
-        
-        // SALVA ANCHE IL RAW TEXT NELLO STATO
-        setFormData(prev => ({ 
-          ...prev, 
-          model_code: data.model_code || '', 
-          variant_code: data.variant_code || '', 
+
+        setFormData(prev => ({
+          ...prev,
+          model_code: data.model_code || '',
+          variant_code: data.variant_code || '',
           ean: data.ean || '',
-          raw_text: data.raw_text || '' // <-- SALVATO QUI
+          raw_text: data.raw_text || ''
         }));
       } catch (error) {
         console.error("Errore OCR:", error);
@@ -92,54 +150,108 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
     processTag();
   }, [initialTagFile]);
 
-  // 1b. Precompilazione automatica composizione / made-in da varianti precedenti dello stesso modello
+  // 1b. Precompilazione estesa sullo stesso model_code (Composizione, Made in, Categoria, Stagione, Brand, Nome Commerciale)
   useEffect(() => {
     const cleanModel = formData.model_code.trim();
 
-    if (!cleanModel) {
-      setAutofilledFrom(null);
-      setFormData(prev => ({
-        ...prev,
-        composition: userTouchedCompositionRef.current.composition ? prev.composition : '',
-        made_in: userTouchedCompositionRef.current.made_in ? prev.made_in : '',
-      }));
-      return;
-    }
-
-    if (
-      userTouchedCompositionRef.current.composition &&
-      userTouchedCompositionRef.current.made_in
-    ) {
+    if (!cleanModel || isOffline) {
+      if (!cleanModel) {
+        setAutofilledInfo(null);
+        setFormData(prev => ({
+          ...prev,
+          composition: userTouchedRef.current.composition ? prev.composition : '',
+          made_in: userTouchedRef.current.made_in ? prev.made_in : '',
+          fit: userTouchedRef.current.fit ? prev.fit : '',
+          brand: userTouchedRef.current.brand ? prev.brand : '',
+          commercial_name: userTouchedRef.current.commercial_name ? prev.commercial_name : '',
+        }));
+      }
       return;
     }
 
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const defaults = await lookupModelCompositionDefaults(supabase, cleanModel);
+      const defaults = await lookupModelDefaults(supabase, cleanModel);
       if (cancelled) return;
 
-      if (defaults && (defaults.composition || defaults.made_in)) {
-        const canFillComp = !userTouchedCompositionRef.current.composition && Boolean(defaults.composition);
-        const canFillMadeIn = !userTouchedCompositionRef.current.made_in && Boolean(defaults.made_in);
-
+      if (!defaults) {
+        setAutofilledInfo(null);
         setFormData(prev => ({
           ...prev,
-          composition: userTouchedCompositionRef.current.composition ? prev.composition : (defaults.composition || ''),
-          made_in: userTouchedCompositionRef.current.made_in ? prev.made_in : (defaults.made_in || ''),
+          composition: userTouchedRef.current.composition ? prev.composition : '',
+          made_in: userTouchedRef.current.made_in ? prev.made_in : '',
+          fit: userTouchedRef.current.fit ? prev.fit : '',
+          brand: userTouchedRef.current.brand ? prev.brand : '',
+          commercial_name: userTouchedRef.current.commercial_name ? prev.commercial_name : '',
         }));
+        return;
+      }
 
-        setAutofilledFrom(
-          (canFillComp || canFillMadeIn)
-            ? { modelCode: cleanModel, sourceVariant: defaults.source_variant_code }
-            : null
-        );
+      const appliedLabels = [];
+      const hasValidCategory =
+        defaults.category_id && categories.some(c => c.id === defaults.category_id);
+      const hasValidSeason =
+        defaults.collection_id && seasons.some(s => s.id === defaults.collection_id);
+
+      setFormData(prev => {
+        const next = { ...prev };
+
+        if (!userTouchedRef.current.composition && defaults.composition) {
+          next.composition = defaults.composition;
+          appliedLabels.push('Composizione');
+        } else if (!userTouchedRef.current.composition) {
+          next.composition = '';
+        }
+
+        if (!userTouchedRef.current.made_in && defaults.made_in) {
+          next.made_in = defaults.made_in;
+          appliedLabels.push('Made in');
+        } else if (!userTouchedRef.current.made_in) {
+          next.made_in = '';
+        }
+
+        if (!userTouchedRef.current.fit && defaults.fit) {
+          next.fit = defaults.fit;
+          appliedLabels.push('Vestibilità');
+        } else if (!userTouchedRef.current.fit) {
+          next.fit = '';
+        }
+
+        if (!userTouchedRef.current.category_id && hasValidCategory) {
+          next.category_id = defaults.category_id;
+          appliedLabels.push('Categoria');
+        }
+
+        if (!userTouchedRef.current.brand && defaults.brand) {
+          next.brand = defaults.brand;
+          appliedLabels.push('Brand');
+        } else if (!userTouchedRef.current.brand) {
+          next.brand = '';
+        }
+
+        if (!userTouchedRef.current.commercial_name && defaults.commercial_name) {
+          next.commercial_name = defaults.commercial_name;
+          appliedLabels.push('Nome Modello');
+        } else if (!userTouchedRef.current.commercial_name) {
+          next.commercial_name = '';
+        }
+
+        return next;
+      });
+
+      if (!userTouchedRef.current.collection_id && hasValidSeason) {
+        setSelectedSeason(defaults.collection_id);
+        appliedLabels.push('Stagione');
+      }
+
+      if (appliedLabels.length > 0) {
+        setAutofilledInfo({
+          modelCode: cleanModel,
+          sourceVariant: defaults.source_variant_code,
+          fields: appliedLabels,
+        });
       } else {
-        setAutofilledFrom(null);
-        setFormData(prev => ({
-          ...prev,
-          composition: userTouchedCompositionRef.current.composition ? prev.composition : '',
-          made_in: userTouchedCompositionRef.current.made_in ? prev.made_in : '',
-        }));
+        setAutofilledInfo(null);
       }
     }, 250);
 
@@ -147,7 +259,53 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [formData.model_code]);
+  }, [formData.model_code, isOffline, categories, seasons]);
+
+  // 1c. Controllo duplicato in tempo reale su coppia (model_code + variant_code)
+  useEffect(() => {
+    const cleanModel = formData.model_code.trim();
+    const cleanVariant = formData.variant_code.trim();
+    const pairKey = `${cleanModel.toLowerCase()}::${cleanVariant.toLowerCase()}`;
+
+    if (!cleanModel || !cleanVariant || isOffline) {
+      setDuplicateAlert(null);
+      return;
+    }
+
+    if (dismissedDuplicateKeyRef.current === pairKey) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const existing = await findDuplicateProduct(supabase, cleanModel, cleanVariant);
+      if (cancelled) return;
+
+      if (existing) {
+        setDuplicateAlert(existing);
+      } else {
+        setDuplicateAlert(null);
+        if (replaceProductId) {
+          setReplaceProductId(null);
+          setReplaceProductLabel('');
+        }
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [formData.model_code, formData.variant_code, isOffline, replaceProductId]);
+
+  const handleConfirmRedoDuplicate = () => {
+    if (!duplicateAlert) return;
+    const pairKey = `${formData.model_code.trim().toLowerCase()}::${formData.variant_code.trim().toLowerCase()}`;
+    dismissedDuplicateKeyRef.current = pairKey;
+    setReplaceProductId(duplicateAlert.id);
+    setReplaceProductLabel(`${duplicateAlert.model_code} / ${duplicateAlert.variant_code}`);
+    setDuplicateAlert(null);
+  };
 
   // 2. Acquisizione guidata (con compressione salva-iOS)
   const handleProductCapture = async (e, angle) => {
@@ -173,13 +331,17 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
       console.error("Errore durante la compressione:", error);
       alert("Errore nell'elaborazione della foto. Riprova.");
     } finally {
-      e.target.value = null; 
+      e.target.value = null;
     }
   };
 
   // 2b. Acquisizione foto cartellino composizione / made-in (una o più foto) + lettura DeepSeek
   const analyzeCompositionPhotos = async (imagesList) => {
     if (!imagesList || imagesList.length === 0) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setCompositionError("Offline: DeepSeek leggerà il cartellino automaticamente al ritorno della rete.");
+      return;
+    }
 
     setIsCompositionProcessing(true);
     setCompositionError('');
@@ -197,9 +359,8 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
       if (!response.ok) throw new Error('Errore lettura composizione');
       const data = await response.json();
 
-      if (data.composition) userTouchedCompositionRef.current.composition = true;
-      if (data.made_in) userTouchedCompositionRef.current.made_in = true;
-      if (data.composition || data.made_in) setAutofilledFrom(null);
+      if (data.composition) userTouchedRef.current.composition = true;
+      if (data.made_in) userTouchedRef.current.made_in = true;
 
       setFormData(prev => ({
         ...prev,
@@ -254,84 +415,91 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
     setCompositionImages(prev => prev.filter(img => img.id !== id));
   };
 
-  // 3. Salvataggio
+  // 3. Salvataggio (Online + Fallback Coda Offline IndexedDB)
   const handleSave = async () => {
     if (!formData.category_id) return alert("Devi selezionare una categoria.");
     if (!selectedSeason) return alert("Devi selezionare una stagione.");
-    
+
+    // FIX Discrepanza 1: per l'abbigliamento solo Fronte è obbligatorio (Retro opzionale)
     if (!isAccessory) {
       const hasFront = productImages.some(img => img.angle === 'front');
-      const hasBack = productImages.some(img => img.angle === 'back');
-      if (!hasFront || !hasBack) return alert("Per l'abbigliamento devi scattare almeno Fronte e Retro.");
+      if (!hasFront) return alert("Per l'abbigliamento devi scattare almeno la foto del Fronte.");
     } else {
       if (productImages.length === 0) return alert("Aggiungi almeno una foto del prodotto.");
     }
 
+    const categoryName = categories.find(c => c.id === formData.category_id)?.name || '';
+
+    // Verifica di sicurezza duplicato prima del salvataggio (se non già confermato come rifacimento)
+    const cleanModel = formData.model_code.trim();
+    const cleanVariant = formData.variant_code.trim();
+    const pairKey = `${cleanModel.toLowerCase()}::${cleanVariant.toLowerCase()}`;
+    if (
+      cleanModel &&
+      cleanVariant &&
+      !replaceProductId &&
+      dismissedDuplicateKeyRef.current !== pairKey &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      const existing = await findDuplicateProduct(supabase, cleanModel, cleanVariant);
+      if (existing) {
+        setDuplicateAlert(existing);
+        return;
+      }
+    }
+
+    const offlinePayload = {
+      workerId,
+      selectedSeason,
+      formData,
+      categoryName,
+      isAccessory,
+      initialTagFile,
+      productImages: productImages.map(img => ({ file: img.file, angle: img.angle })),
+      compositionImages: compositionImages.map(img => ({ file: img.file })),
+      replaceProductId,
+    };
+
     setIsSaving(true);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      try {
+        await enqueueOfflineProduct(offlinePayload);
+        if (onOfflineQueued) onOfflineQueued();
+        alert("Connessione assente: il prodotto è stato salvato in coda offline sul dispositivo e verrà caricato automaticamente al ritorno della rete.");
+        onClose();
+        return;
+      } catch (offlineErr) {
+        console.error("Errore salvataggio offline:", offlineErr);
+        alert("Impossibile salvare il prodotto in coda offline.");
+        setIsSaving(false);
+        return;
+      }
+    }
+
     try {
-      const cleanComposition = normalizeComposition(formData.composition);
-      const cleanMadeIn = normalizeMadeIn(formData.made_in);
-
-      const { data: newProduct, error: productError } = await supabase
-        .from('products')
-        .insert([{
-          worker_id: workerId,
-          category_id: formData.category_id,
-          collection_id: selectedSeason,
-          model_code: formData.model_code,
-          variant_code: formData.variant_code,
-          ean: formData.ean,
-          raw_text: formData.raw_text,
-          composition: cleanComposition || null,
-          made_in: cleanMadeIn || null,
-          status: 'processing',
-        }]).select().single();
-
-      if (productError) throw productError;
-      const productId = newProduct.id;
-
-      const uploadFile = async (file, type, angle = 'none') => {
-        const fileExt = file.name.split('.').pop();
-        const fileName = `${productId}_${type}_${angle}_${Date.now()}.${fileExt}`;
-        const filePath = `${productId}/${fileName}`;
-        
-        const { error } = await supabase.storage.from('product-images').upload(filePath, file);
-        if (error) throw error;
-        
-        const { data: { publicUrl } } = supabase.storage.from('product-images').getPublicUrl(filePath);
-        return { url: publicUrl, type, angle };
-      };
-
-      const uploadPromises = [
-        uploadFile(initialTagFile, 'tag', 'none'),
-        ...productImages.map(img => uploadFile(img.file, 'raw_item', img.angle)),
-        ...compositionImages.map((img, idx) => uploadFile(img.file, 'composition_tag', `composition_${idx + 1}`))
-      ];
-
-      const uploadedImages = await Promise.all(uploadPromises);
-      const categoryName = categories.find(c => c.id === formData.category_id)?.name || '';
-      
-      fetch('/api/process-product-pipeline', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productId,
-          workerId,
-          isAccessory,
-          categoryName,
-          modelCode: formData.model_code,
-          variantCode: formData.variant_code,
-          composition: cleanComposition,
-          madeIn: cleanMadeIn,
-          uploadedImages 
-        }),
-        keepalive: true 
-      }).catch(err => console.error("Errore avvio AI in background:", err));
-
-      onClose(); 
-
+      await submitProductToSupabase(offlinePayload);
+      onClose();
     } catch (error) {
       console.error("Errore salvataggio:", error);
+      // Fallback automatico su IndexedDB se errore di rete durante l'upload
+      const isNetworkIssue =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        error?.name === 'TypeError' ||
+        /fetch|network|offline|timeout/i.test(error?.message || '');
+
+      if (isNetworkIssue) {
+        try {
+          await enqueueOfflineProduct(offlinePayload);
+          if (onOfflineQueued) onOfflineQueued();
+          alert("Rete instabile durante l'upload: il prodotto è stato salvato al sicuro nella coda offline e verrà sincronizzato automaticamente.");
+          onClose();
+          return;
+        } catch (offlineErr) {
+          console.error("Errore fallback offline:", offlineErr);
+        }
+      }
+
       alert("Errore durante l'upload. Controlla la connessione e riprova.");
       setIsSaving(false);
     }
@@ -345,17 +513,51 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/40 backdrop-blur-sm">
-      <div className="bg-white w-full rounded-t-[2rem] min-h-[90vh] flex flex-col shadow-2xl">
-        
+      <div className="bg-white w-full rounded-t-[2rem] min-h-[90vh] max-h-[94vh] flex flex-col shadow-2xl">
+
         <div className="px-6 py-4 flex justify-between items-center border-b border-gray-50">
-          <h2 className="text-xl font-black text-black">Completa Prodotto</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xl font-black text-black">Completa Prodotto</h2>
+            {isOffline && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                <WifiOff size={12} /> Offline
+              </span>
+            )}
+          </div>
           <button onClick={onClose} className="p-2 bg-gray-100 rounded-full text-gray-500 active:scale-90 transition-transform">
             <X size={20} strokeWidth={2.5} />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-8 pb-32">
-          
+
+          {isOffline && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3.5 rounded-2xl flex items-start gap-2.5 text-xs font-medium">
+              <WifiOff size={16} className="mt-0.5 shrink-0 text-amber-600" />
+              <p>Sei in modalità offline: puoi scattare normalmente tutte le foto e salvare. Il prodotto verrà conservato in coda locale e sincronizzato automaticamente al ritorno della rete.</p>
+            </div>
+          )}
+
+          {replaceProductId && (
+            <div className="flex items-start gap-2.5 bg-orange-50 border border-orange-200 text-orange-900 px-3.5 py-2.5 rounded-2xl text-xs font-semibold">
+              <RotateCcw size={15} className="shrink-0 mt-0.5 text-orange-600" />
+              <span>
+                Modalità rifacimento attiva per <span className="font-mono font-bold">{replaceProductLabel}</span>: al salvataggio il vecchio prodotto verrà sostituito automaticamente.
+              </span>
+            </div>
+          )}
+
+          {autofilledInfo && (
+            <div className="flex items-start gap-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-2.5 rounded-2xl text-xs font-semibold">
+              <Sparkles size={15} className="shrink-0 mt-0.5 text-emerald-600" />
+              <span>
+                Precompilato dal modello <span className="font-mono font-bold">{autofilledInfo.modelCode}</span>
+                {autofilledInfo.sourceVariant ? ` (var. ${autofilledInfo.sourceVariant})` : ''}:{' '}
+                <strong>{autofilledInfo.fields.join(', ')}</strong>. Puoi modificare qualsiasi campo.
+              </span>
+            </div>
+          )}
+
           {seasons.length > 0 && (
             <div className="space-y-3">
               <h3 className="font-bold text-gray-900">Stagione <span className="text-red-500">*</span></h3>
@@ -363,7 +565,11 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
                 {seasons.map((season) => (
                   <button
                     key={season.id}
-                    onClick={() => setSelectedSeason(season.id)}
+                    type="button"
+                    onClick={() => {
+                      userTouchedRef.current.collection_id = true;
+                      setSelectedSeason(season.id);
+                    }}
                     className={`flex-shrink-0 snap-start px-5 py-2.5 rounded-xl text-sm font-bold transition-all border ${
                       selectedSeason === season.id
                         ? 'bg-black text-white border-black shadow-md'
@@ -382,33 +588,86 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
               <h3 className="font-bold text-gray-900">Dati Cartellino</h3>
               {isOcrProcessing ? <Loader2 size={16} className="animate-spin text-gray-400" /> : <Check size={16} className="text-black" />}
             </div>
-            
+
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-1">
-                <input 
-                  type="text" value={formData.model_code} 
-                  onChange={e => setFormData({...formData, model_code: e.target.value})}
+                <input
+                  type="text" value={formData.model_code}
+                  onChange={e => setFormData({ ...formData, model_code: e.target.value })}
                   className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black font-mono font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
-                  placeholder={isOcrProcessing ? "Lettura..." : "Modello"} 
+                  placeholder={isOcrProcessing ? "Lettura..." : "Modello"}
                 />
               </div>
               <div className="col-span-1">
-                <input 
-                  type="text" value={formData.variant_code} 
-                  onChange={e => setFormData({...formData, variant_code: e.target.value})}
-                  className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black font-mono font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black" 
+                <input
+                  type="text" value={formData.variant_code}
+                  onChange={e => setFormData({ ...formData, variant_code: e.target.value })}
+                  className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black font-mono font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
                   placeholder={isOcrProcessing ? "Lettura..." : "Variante"}
                 />
               </div>
               <div className="col-span-2">
-                <input 
-                  type="text" value={formData.ean} 
-                  onChange={e => setFormData({...formData, ean: e.target.value})}
-                  className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black font-mono font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black" 
+                <input
+                  type="text" value={formData.ean}
+                  onChange={e => setFormData({ ...formData, ean: e.target.value })}
+                  className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black font-mono font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
                   placeholder={isOcrProcessing ? "Lettura EAN..." : "Codice a barre"}
                 />
               </div>
+              <div className="col-span-1">
+                <input
+                  type="text" value={formData.brand}
+                  onChange={e => {
+                    userTouchedRef.current.brand = true;
+                    setFormData({ ...formData, brand: e.target.value });
+                  }}
+                  className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black text-sm font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
+                  placeholder="Brand (auto-rilevato)"
+                />
+              </div>
+              <div className="col-span-1">
+                <input
+                  type="text" value={formData.commercial_name}
+                  onChange={e => {
+                    userTouchedRef.current.commercial_name = true;
+                    setFormData({ ...formData, commercial_name: e.target.value });
+                  }}
+                  className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black text-sm font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
+                  placeholder="Nome Modello (es. Air Force 1)"
+                />
+              </div>
+              <div className="col-span-2">
+                <div className="relative">
+                  <Ruler size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    list="fit-suggestions"
+                    value={formData.fit}
+                    onChange={e => {
+                      userTouchedRef.current.fit = true;
+                      setFormData({ ...formData, fit: e.target.value });
+                    }}
+                    className="w-full bg-gray-100 rounded-xl pl-9 pr-4 py-3 text-black text-sm font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
+                    placeholder="Vestibilità (auto da foto/web: es. Regular fit, Slim fit, Oversize)"
+                  />
+                  <datalist id="fit-suggestions">
+                    <option value="Regular fit" />
+                    <option value="Slim fit" />
+                    <option value="Oversize" />
+                    <option value="Relaxed fit" />
+                    <option value="Boxy fit" />
+                    <option value="Cropped" />
+                    <option value="Sfiancata" />
+                    <option value="Taglio dritto" />
+                    <option value="Calzata regolare" />
+                  </datalist>
+                </div>
+              </div>
             </div>
+            <p className="text-[11px] text-gray-400 flex items-center gap-1.5">
+              <Globe size={12} className="shrink-0" />
+              Se lasciati vuoti, Brand, Nome Commerciale e Vestibilità vengono estratti automaticamente da ricerca online e foto del capo.
+            </p>
           </div>
 
           <div className="space-y-4">
@@ -418,7 +677,7 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
                 <h3 className="font-bold text-gray-900">Cartellino Composizione &amp; Made in</h3>
               </div>
               <div className="flex items-center gap-2">
-                {compositionImages.length > 0 && !isCompositionProcessing && (
+                {compositionImages.length > 0 && !isCompositionProcessing && !isOffline && (
                   <button
                     type="button"
                     onClick={() => analyzeCompositionPhotos(compositionImages)}
@@ -440,16 +699,6 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
             <p className="text-xs text-gray-500 leading-relaxed">
               Scatta una o più foto del cartellino interno (composizione e provenienza). DeepSeek leggerà i dati e li aggiungerà sotto il modello nella descrizione.
             </p>
-
-            {autofilledFrom && (
-              <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-2 rounded-xl text-xs font-semibold">
-                <Sparkles size={14} className="shrink-0 text-emerald-600" />
-                <span>
-                  Precompilato automaticamente dal modello <span className="font-mono font-bold">{autofilledFrom.modelCode}</span>
-                  {autofilledFrom.sourceVariant ? ` (var. ${autofilledFrom.sourceVariant})` : ''}. Non serve rifare la foto, ma puoi modificarli o aggiungerne una nuova.
-                </span>
-              </div>
-            )}
 
             <div className="flex overflow-x-auto gap-3 pb-1 hide-scrollbar">
               {compositionImages.map((img, idx) => (
@@ -498,8 +747,7 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
                 type="text"
                 value={formData.composition}
                 onChange={e => {
-                  userTouchedCompositionRef.current.composition = true;
-                  if (userTouchedCompositionRef.current.made_in) setAutofilledFrom(null);
+                  userTouchedRef.current.composition = true;
                   setFormData({ ...formData, composition: e.target.value });
                 }}
                 className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black text-sm font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
@@ -509,8 +757,7 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
                 type="text"
                 value={formData.made_in}
                 onChange={e => {
-                  userTouchedCompositionRef.current.made_in = true;
-                  if (userTouchedCompositionRef.current.composition) setAutofilledFrom(null);
+                  userTouchedRef.current.made_in = true;
                   setFormData({ ...formData, made_in: e.target.value });
                 }}
                 className="w-full bg-gray-100 rounded-xl px-4 py-3 text-black text-sm font-medium placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black"
@@ -518,12 +765,15 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
               />
             </div>
           </div>
-          
+
           <div className="space-y-2">
             <h3 className="font-bold text-gray-900">Categoria <span className="text-red-500">*</span></h3>
-            <select 
+            <select
               value={formData.category_id}
-              onChange={e => setFormData({...formData, category_id: e.target.value})}
+              onChange={e => {
+                userTouchedRef.current.category_id = true;
+                setFormData({ ...formData, category_id: e.target.value });
+              }}
               className="w-full bg-gray-100 rounded-xl px-4 py-4 text-black font-medium appearance-none focus:outline-none focus:ring-2 focus:ring-black"
             >
               <option value="" disabled>Seleziona tipologia...</option>
@@ -552,19 +802,19 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
               <div className="bg-blue-50 text-blue-800 p-3 rounded-xl flex items-start gap-3 text-sm font-medium mb-4">
                 <Info size={20} className="mt-0.5 shrink-0" />
                 <p>
-                  {isAccessory 
-                    ? "Poggia l'oggetto su una superficie pulita. L'AI rimuoverà lo sfondo e aggiungerà ombre realistiche." 
+                  {isAccessory
+                    ? "Poggia l'oggetto su una superficie pulita. L'AI rimuoverà lo sfondo e aggiungerà ombre realistiche."
                     : "Stendi il capo per Fronte e Retro (elaborati in Flat Lay). Etichette e dettagli verranno scontornati mantenendo la prospettiva originale."}
                 </p>
               </div>
-              
+
               <div className="grid grid-cols-2 gap-4">
                 {posesToRender.map((pose) => {
                   const capturedImage = productImages.find(img => img.angle === pose.angle);
-                  
+
                   return (
                     <div key={pose.angle} className={`relative aspect-square bg-gray-50 rounded-2xl overflow-hidden flex flex-col group border-2 border-dashed ${pose.required && !capturedImage ? 'border-red-300 bg-red-50/50' : 'border-gray-300'}`}>
-                      
+
                       {!capturedImage && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center pointer-events-none">
                           <span className={`text-sm font-bold ${pose.required ? 'text-red-500' : 'text-gray-500'}`}>
@@ -575,14 +825,14 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
                       )}
 
                       {capturedImage && (
-                        <img src={capturedImage.preview} className="absolute inset-0 w-full h-full object-cover z-10" />
+                        <img src={capturedImage.preview} alt={pose.label} className="absolute inset-0 w-full h-full object-cover z-10" />
                       )}
 
-                      <input 
-                        id={`capture-${pose.angle}`} type="file" accept="image/*" capture="environment" 
-                        className="hidden" onChange={(e) => handleProductCapture(e, pose.angle)} 
+                      <input
+                        id={`capture-${pose.angle}`} type="file" accept="image/*" capture="environment"
+                        className="hidden" onChange={(e) => handleProductCapture(e, pose.angle)}
                       />
-                      <label 
+                      <label
                         htmlFor={`capture-${pose.angle}`}
                         className={`absolute inset-0 z-20 flex flex-col justify-end p-3 cursor-pointer ${capturedImage ? 'opacity-0 group-hover:opacity-100 bg-black/40' : 'bg-transparent'} transition-all`}
                       >
@@ -600,12 +850,12 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
         </div>
 
         <div className="absolute bottom-0 left-0 right-0 p-6 bg-white border-t border-gray-50 shadow-[0_-10px_20px_rgb(0,0,0,0.02)]">
-          <button 
+          <button
             onClick={handleSave}
             disabled={
-              isSaving || 
-              isOcrProcessing || 
-              !formData.category_id || 
+              isSaving ||
+              isOcrProcessing ||
+              !formData.category_id ||
               !selectedSeason ||
               (!isAccessory && !productImages.some(img => img.angle === 'front')) ||
               (isAccessory && productImages.length === 0)
@@ -616,11 +866,88 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
               <span className="flex items-center justify-center gap-2">
                 <Loader2 size={24} className="animate-spin" /> Elaborazione...
               </span>
-            ) : 'Salva Prodotto'}
+            ) : isOffline ? 'Salva in Coda Offline' : 'Salva Prodotto'}
           </button>
         </div>
 
       </div>
+
+      {/* AVVISO CUSTOM DUPLICATO MODELLO + VARIANTE */}
+      {duplicateAlert && (
+        <div className="fixed inset-0 z-[70] bg-zinc-950/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-zinc-100 animate-in zoom-in-95 duration-200">
+            <div className="w-14 h-14 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-4 border-4 border-amber-100">
+              <AlertTriangle size={28} strokeWidth={2.5} />
+            </div>
+
+            <h3 className="text-xl font-black text-zinc-900 text-center mb-1.5">
+              Prodotto già esistente
+            </h3>
+            <p className="text-sm text-zinc-600 text-center leading-relaxed mb-4">
+              La coppia <span className="font-mono font-bold text-zinc-900">{duplicateAlert.model_code}</span>{' '}
+              + variante <span className="font-mono font-bold text-zinc-900">{duplicateAlert.variant_code}</span> è già presente in inventario.
+            </p>
+
+            <div className="flex items-center gap-3 p-3 rounded-2xl bg-zinc-50 border border-zinc-200/80 mb-6">
+              {duplicateAlert.cover_image_url ? (
+                <img
+                  src={duplicateAlert.cover_image_url}
+                  alt={duplicateAlert.model_code}
+                  className="w-14 h-18 object-cover rounded-xl bg-white border border-zinc-200 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-16 rounded-xl bg-zinc-200/70 flex items-center justify-center text-zinc-400 shrink-0">
+                  <Camera size={20} />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-zinc-900 truncate">
+                  {duplicateAlert.title || `${duplicateAlert.model_code} (${duplicateAlert.variant_code})`}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                  {duplicateAlert.collection_name && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700">
+                      {duplicateAlert.collection_name}
+                    </span>
+                  )}
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-zinc-200/80 text-zinc-700 uppercase">
+                    {duplicateAlert.status === 'downloaded'
+                      ? 'Archiviato'
+                      : duplicateAlert.status === 'completed'
+                        ? 'Pronto'
+                        : duplicateAlert.status === 'processing'
+                          ? 'In elaborazione'
+                          : 'Bozza'}
+                  </span>
+                </div>
+                {duplicateAlert.created_at && (
+                  <p className="text-[11px] text-zinc-400 mt-1">
+                    Caricato il {new Date(duplicateAlert.created_at).toLocaleDateString('it-IT')}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full py-3.5 rounded-xl bg-zinc-900 text-white font-bold text-sm hover:bg-zinc-800 active:scale-95 transition-all shadow-lg shadow-zinc-900/15"
+              >
+                Chiudi e fai altri prodotti
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRedoDuplicate}
+                className="w-full py-3.5 rounded-xl bg-orange-50 text-orange-700 border border-orange-200 font-bold text-sm flex items-center justify-center gap-2 hover:bg-orange-100 active:scale-95 transition-all"
+              >
+                <RotateCcw size={16} strokeWidth={2.5} />
+                Rifai questo prodotto
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
