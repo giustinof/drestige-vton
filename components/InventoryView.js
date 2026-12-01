@@ -1,7 +1,7 @@
 "use client"
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { PackageOpen, Sparkles, X, Edit, Trash2, CalendarDays, Loader2, Save, CheckSquare, MoreVertical, Check, Download, AlertTriangle, EyeOff, Clock, Share2, RefreshCw, CheckCheck, ChevronLeft, ChevronRight, Crop, RotateCcw, AlertCircle, MessageSquare, Wand2, CheckCircle2, Info, Eraser, Undo2, Images, ArrowLeftRight, Bookmark, TextSelect, ScanText, Copy, Camera, Plus, Tag, Globe, ExternalLink, ImagePlus, ShieldCheck, ShieldAlert, Ruler } from 'lucide-react';
+import { PackageOpen, Sparkles, X, Edit, Trash2, CalendarDays, Loader2, Save, CheckSquare, MoreVertical, Check, Download, AlertTriangle, EyeOff, Clock, Share2, RefreshCw, CheckCheck, ChevronLeft, ChevronRight, Crop, RotateCcw, AlertCircle, MessageSquare, Wand2, CheckCircle2, Info, Eraser, Undo2, Images, ArrowLeftRight, Bookmark, TextSelect, ScanText, Copy, Camera, Plus, Tag, Globe, ExternalLink, ImagePlus, ShieldCheck, ShieldAlert, Ruler, SlidersHorizontal, ChevronDown, Users } from 'lucide-react';
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch';
 import PullToRefresh from 'react-simple-pull-to-refresh';
 import Cropper from 'react-easy-crop';
@@ -85,6 +85,20 @@ const CLOTHING_ANGLES = [
   { angle: 'detail_2', label: 'Dettaglio 2' },
 ];
 
+const ACCESSORY_ORDER = ['side', 'front', 'back', 'top', 'sole', 'detail'];
+const APPAREL_ORDER = ['vton_front', 'front', 'back', 'inner_tag', 'detail_1', 'detail_2'];
+
+const sortProcessedImages = (images = [], isAccessory = false) => {
+  const targetOrder = isAccessory ? ACCESSORY_ORDER : APPAREL_ORDER;
+  return [...images].sort((a, b) => {
+    let indexA = targetOrder.indexOf(a.angle);
+    let indexB = targetOrder.indexOf(b.angle);
+    if (indexA === -1) indexA = 999;
+    if (indexB === -1) indexB = 999;
+    return indexA - indexB;
+  });
+};
+
 export default function InventoryView({ viewMode, workerId, refreshKey, searchQuery, activeFilter, scannedEan, setScannedEan, onRedoProduct, onSelectionModeChange }) {
   const ITEMS_PER_PAGE = 500;
   const [currentPage, setCurrentPage] = useState(() => {
@@ -138,6 +152,14 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
   const [isReplacingSinglePhoto, setIsReplacingSinglePhoto] = useState(false);
   const singlePhotoInputRef = useRef(null);
   const fullscreenReplaceInputRef = useRef(null);
+  const [isRegeneratingVton, setIsRegeneratingVton] = useState(false);
+  const [isRegeneratingFlatlay, setIsRegeneratingFlatlay] = useState(false);
+  const [isFullscreenMenuOpen, setIsFullscreenMenuOpen] = useState(false);
+  const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
+  const [modelPickerFromFullscreen, setModelPickerFromFullscreen] = useState(false);
+  const [availableVtonModels, setAvailableVtonModels] = useState([]);
+  const [isLoadingVtonModels, setIsLoadingVtonModels] = useState(false);
+  const [modelPickerGenderTab, setModelPickerGenderTab] = useState('donna');
   const [isBulkReparsing, setIsBulkReparsing] = useState(false);
   const [isBulkReadingText, setIsBulkReadingText] = useState(false);
 
@@ -435,6 +457,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
 
         const rawImages = product.product_images?.filter(img => img.type === 'raw_item') || [];
         const isAccessory = isProductAccessory(product);
+        let frontFlatLayUrl = null;
 
         for (const raw of rawImages) {
           const needsFlatLay = !isAccessory && (raw.angle === 'front' || raw.angle === 'back');
@@ -450,7 +473,37 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
             })
           });
 
-          if (!response.ok) throw new Error(`Errore API per ${raw.angle}`);
+          const resData = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(resData?.error || `Errore API per ${raw.angle}`);
+
+          if (needsFlatLay && raw.angle === 'front' && resData?.url) {
+            frontFlatLayUrl = resData.url;
+          }
+        }
+
+        if (!isAccessory && frontFlatLayUrl) {
+          const vtonResponse = await fetch('/api/generate-vton', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              productId: product.id,
+              garmentImageUrl: frontFlatLayUrl,
+              categoryId: product.category_id,
+              categoryName: product.categories?.name || '',
+              gender: product.categories?.gender || '',
+              modelCode: product.model_code || '',
+              preferredModelId: product.vton_model_id || '',
+              fit: product.fit || '',
+              composition: product.composition || '',
+              title: product.title || '',
+              description: product.description || '',
+              rawText: product.raw_text || '',
+              angle: 'vton_front',
+              replaceExisting: true,
+            }),
+          });
+          const vtonData = await vtonResponse.json().catch(() => ({}));
+          if (!vtonResponse.ok) throw new Error(vtonData?.error || 'Errore API V-TON Photoroom');
         }
 
         await supabase.from('products').update({ status: 'completed' }).eq('id', product.id);
@@ -593,9 +646,11 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     setIsEditingImage(false); 
     setZoom(1); 
     setIsTextSelectMode(false);
+    setIsFullscreenMenuOpen(false);
   };
   
   const closeFullscreenImage = () => { 
+    setIsFullscreenMenuOpen(false);
     if (window.history.state?.modal === 'photo') window.history.back(); 
     else { setFullscreenImage(null); setIsEditingImage(false); setIsTextSelectMode(false); } 
   };
@@ -1272,10 +1327,55 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         angle: targetAngle,
       };
 
+      // Se abbiamo sostituito il Fronte di un capo d'abbigliamento, rigeneriamo anche il V-TON sul modello
+      let newVtonImg = null;
+      let updatedVtonModelId = selectedProduct.vton_model_id || null;
+      if (!isAccessory && targetAngle === 'front' && apiData.url) {
+        try {
+          const vtonRes = await fetch('/api/generate-vton', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              productId: selectedProduct.id,
+              garmentImageUrl: apiData.url,
+              categoryId: selectedProduct.category_id,
+              categoryName: selectedProduct.categories?.name || '',
+              gender: selectedProduct.categories?.gender || '',
+              modelCode: selectedProduct.model_code || '',
+              preferredModelId: selectedProduct.vton_model_id || '',
+              fit: selectedProduct.fit || '',
+              composition: selectedProduct.composition || '',
+              title: selectedProduct.title || '',
+              description: selectedProduct.description || '',
+              rawText: selectedProduct.raw_text || '',
+              angle: 'vton_front',
+              replaceExisting: true,
+            }),
+          });
+          const vtonData = await vtonRes.json();
+          if (vtonRes.ok && vtonData?.url) {
+            newVtonImg = vtonData.image || {
+              id: vtonData.id || `vton_${Date.now()}`,
+              url: vtonData.url,
+              type: 'processed',
+              enabled: true,
+              angle: 'vton_front',
+            };
+            if (vtonData.modelId) updatedVtonModelId = vtonData.modelId;
+          }
+        } catch (vtonErr) {
+          console.warn('Rigenerazione V-TON automatica non riuscita:', vtonErr);
+        }
+      }
+
       const remainingImages = (selectedProduct.product_images || []).filter(
-        img => !(img.angle === targetAngle && (img.type === 'raw_item' || img.type === 'processed'))
+        img =>
+          !(img.angle === targetAngle && (img.type === 'raw_item' || img.type === 'processed')) &&
+          !(newVtonImg && img.angle === 'vton_front' && img.type === 'processed')
       );
-      const updatedImages = [...remainingImages, insertedRaw, newProcessedImg];
+      const updatedImages = newVtonImg
+        ? [...remainingImages, insertedRaw, newProcessedImg, newVtonImg]
+        : [...remainingImages, insertedRaw, newProcessedImg];
 
       await supabase
         .from('products')
@@ -1286,6 +1386,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         ...selectedProduct,
         status: 'completed',
         processing_error: null,
+        vton_model_id: updatedVtonModelId,
         product_images: updatedImages,
       };
       setSelectedProduct(updatedProduct);
@@ -1296,12 +1397,271 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         setFullscreenImage(newProcessedImg);
       }
 
-      showAlert("Foto aggiornata", `La foto "${targetAngle}" è stata caricata ed elaborata con successo senza toccare gli altri scatti.`, "success");
+      showAlert(
+        "Foto aggiornata",
+        newVtonImg
+          ? `La foto "${targetAngle}" e il relativo Virtual Try-On indossato sono stati aggiornati con successo.`
+          : `La foto "${targetAngle}" è stata caricata ed elaborata con successo senza toccare gli altri scatti.`,
+        "success"
+      );
     } catch (err) {
       console.error("Errore aggiunta/sostituzione singola foto:", err);
       showAlert("Errore", err.message || "Impossibile sostituire questa foto.", "error");
     } finally {
       setIsReplacingSinglePhoto(false);
+    }
+  };
+
+  const openVtonModelPicker = async (fromFullscreen = false) => {
+    if (!selectedProduct) return;
+    const frontProcessed = selectedProduct.product_images?.find(
+      img => img.type === 'processed' && img.angle === 'front'
+    );
+    if (!frontProcessed?.url) {
+      showAlert(
+        "Foto Fronte mancante",
+        "Serve prima la foto Flat-Lay Fronte elaborata per poter generare il Virtual Try-On.",
+        "error"
+      );
+      return;
+    }
+
+    setIsFullscreenMenuOpen(false);
+    setModelPickerFromFullscreen(fromFullscreen);
+    const defaultGender =
+      selectedProduct.categories?.gender?.toLowerCase() === 'uomo' ? 'uomo' : 'donna';
+    setModelPickerGenderTab(defaultGender);
+    setIsModelPickerOpen(true);
+
+    setIsLoadingVtonModels(true);
+    try {
+      const res = await fetch('/api/models');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.models)) {
+        setAvailableVtonModels(data.models);
+      }
+    } catch (err) {
+      console.error("Errore caricamento modelli V-TON:", err);
+    } finally {
+      setIsLoadingVtonModels(false);
+    }
+  };
+
+  const handleRegenerateVton = async ({
+    chosenModelId = '',
+    switchModel = false,
+    fromFullscreen = false,
+  } = {}) => {
+    if (!selectedProduct || isRegeneratingVton) return;
+    const frontProcessed = selectedProduct.product_images?.find(
+      img => img.type === 'processed' && img.angle === 'front'
+    );
+    if (!frontProcessed?.url) {
+      showAlert(
+        "Foto Fronte mancante",
+        "Serve prima la foto Flat-Lay Fronte elaborata per poter generare il Virtual Try-On.",
+        "error"
+      );
+      return;
+    }
+
+    setIsModelPickerOpen(false);
+    setIsFullscreenMenuOpen(false);
+    setIsRegeneratingVton(true);
+    try {
+      const preferredModelId = chosenModelId
+        ? chosenModelId
+        : switchModel
+          ? ''
+          : (selectedProduct.vton_model_id || '');
+      const excludeModelId = chosenModelId
+        ? ''
+        : switchModel
+          ? (selectedProduct.vton_model_id || '')
+          : '';
+
+      const response = await fetch('/api/generate-vton', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: selectedProduct.id,
+          garmentImageUrl: frontProcessed.url,
+          categoryId: selectedProduct.category_id,
+          categoryName: selectedProduct.categories?.name || '',
+          gender: selectedProduct.categories?.gender || '',
+          modelCode: selectedProduct.model_code || '',
+          preferredModelId,
+          excludeModelId,
+          fit: selectedProduct.fit || '',
+          composition: selectedProduct.composition || '',
+          title: selectedProduct.title || '',
+          description: selectedProduct.description || '',
+          rawText: selectedProduct.raw_text || '',
+          angle: 'vton_front',
+          replaceExisting: true,
+        }),
+      });
+
+      const vtonData = await response.json();
+      if (!response.ok) throw new Error(vtonData?.error || 'Errore generazione Virtual Try-On');
+
+      const newVtonImg = vtonData.image || {
+        id: vtonData.id || `vton_${Date.now()}`,
+        url: vtonData.url,
+        type: 'processed',
+        enabled: true,
+        angle: 'vton_front',
+      };
+
+      const remainingImages = (selectedProduct.product_images || []).filter(
+        img => !(img.type === 'processed' && img.angle === 'vton_front')
+      );
+      const updatedImages = [...remainingImages, newVtonImg];
+      const updatedProduct = {
+        ...selectedProduct,
+        vton_model_id: vtonData.modelId || selectedProduct.vton_model_id,
+        product_images: updatedImages,
+      };
+
+      setSelectedProduct(updatedProduct);
+      setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+
+      if (fromFullscreen) {
+        setFullscreenImage(newVtonImg);
+      }
+
+      showAlert(
+        "Virtual Try-On completato",
+        vtonData.modelName
+          ? `Scatto V-TON generato con successo sul modello ${vtonData.modelName}.`
+          : "Scatto V-TON generato con successo.",
+        "success"
+      );
+    } catch (err) {
+      console.error("Errore rigenerazione V-TON:", err);
+      showAlert("Errore V-TON", err.message || "Impossibile generare il Virtual Try-On.", "error");
+    } finally {
+      setIsRegeneratingVton(false);
+    }
+  };
+
+  const handleRegenerateSinglePhotoAi = async (targetAngle, fromFullscreen = false, alsoUpdateVton = false) => {
+    if (!selectedProduct || !targetAngle || isRegeneratingFlatlay) return;
+
+    const sourceImg =
+      selectedProduct.product_images?.find(img => img.type === 'raw_item' && img.angle === targetAngle) ||
+      selectedProduct.product_images?.find(img => img.angle === targetAngle && img.type !== 'processed') ||
+      selectedProduct.product_images?.find(img => img.angle === targetAngle);
+
+    if (!sourceImg?.url) {
+      showAlert(
+        "Scatto originale mancante",
+        `Nessuna foto trovata per l'angolo "${targetAngle}" da poter rielaborare.`,
+        "error"
+      );
+      return;
+    }
+
+    setIsFullscreenMenuOpen(false);
+    setIsRegeneratingFlatlay(true);
+    try {
+      const isAccessory = isProductAccessory(selectedProduct);
+      const needsFlatLay = !isAccessory && (targetAngle === 'front' || targetAngle === 'back');
+      const endpoint = needsFlatLay ? '/api/generate-flatlay' : '/api/generate-product-bg';
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: selectedProduct.id,
+          garmentImageUrl: sourceImg.url,
+          angle: targetAngle,
+          replaceExisting: true,
+        }),
+      });
+
+      const apiData = await response.json();
+      if (!response.ok) throw new Error(apiData?.error || 'Errore rielaborazione foto AI');
+
+      const newProcessedImg = apiData.image || {
+        id: apiData.id || `proc_${Date.now()}`,
+        url: apiData.url,
+        type: 'processed',
+        enabled: true,
+        angle: targetAngle,
+      };
+
+      let newVtonImg = null;
+      let updatedVtonModelId = selectedProduct.vton_model_id || null;
+      if (alsoUpdateVton && !isAccessory && targetAngle === 'front' && apiData.url) {
+        const vtonRes = await fetch('/api/generate-vton', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productId: selectedProduct.id,
+            garmentImageUrl: apiData.url,
+            categoryId: selectedProduct.category_id,
+            categoryName: selectedProduct.categories?.name || '',
+            gender: selectedProduct.categories?.gender || '',
+            modelCode: selectedProduct.model_code || '',
+            preferredModelId: selectedProduct.vton_model_id || '',
+            fit: selectedProduct.fit || '',
+            composition: selectedProduct.composition || '',
+            title: selectedProduct.title || '',
+            description: selectedProduct.description || '',
+            rawText: selectedProduct.raw_text || '',
+            angle: 'vton_front',
+            replaceExisting: true,
+          }),
+        });
+        const vtonData = await vtonRes.json();
+        if (vtonRes.ok && vtonData?.url) {
+          newVtonImg = vtonData.image || {
+            id: vtonData.id || `vton_${Date.now()}`,
+            url: vtonData.url,
+            type: 'processed',
+            enabled: true,
+            angle: 'vton_front',
+          };
+          if (vtonData.modelId) updatedVtonModelId = vtonData.modelId;
+        }
+      }
+
+      const remainingImages = (selectedProduct.product_images || []).filter(
+        img =>
+          !(img.type === 'processed' && img.angle === targetAngle) &&
+          !(newVtonImg && img.type === 'processed' && img.angle === 'vton_front')
+      );
+      const updatedImages = newVtonImg
+        ? [...remainingImages, newProcessedImg, newVtonImg]
+        : [...remainingImages, newProcessedImg];
+
+      const updatedProduct = {
+        ...selectedProduct,
+        vton_model_id: updatedVtonModelId,
+        product_images: updatedImages,
+      };
+
+      setSelectedProduct(updatedProduct);
+      setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+      setSinglePhotoModalOpen(false);
+
+      if (fromFullscreen) {
+        setFullscreenImage(newProcessedImg);
+      }
+
+      showAlert(
+        needsFlatLay ? "Flat-Lay rigenerato" : "Foto rielaborata",
+        newVtonImg
+          ? `Il Flat-Lay "${targetAngle}" e il relativo V-TON indossato sono stati rigenerati con successo.`
+          : `La foto "${targetAngle}" è stata rigenerata in ${needsFlatLay ? 'Flat-Lay' : 'Scontorno AI'} partendo dallo scatto originale.`,
+        "success"
+      );
+    } catch (err) {
+      console.error("Errore rigenerazione singola foto AI:", err);
+      showAlert("Errore", err.message || "Impossibile rigenerare questa foto.", "error");
+    } finally {
+      setIsRegeneratingFlatlay(false);
     }
   };
 
@@ -1583,7 +1943,11 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     if (!navigator.share) return alert("Browser non supporta la condivisione rapida.");
     setIsSharing(true);
     const productUrl = `${window.location.origin}${window.location.pathname}?product=${selectedProduct.id}`;
-    const coverImageUrl = selectedProduct.product_images?.find(i => i.type === 'processed')?.url || selectedProduct.product_images?.find(i => i.type === 'raw_item')?.url;
+    const sortedProcessedForShare = sortProcessedImages(
+      selectedProduct.product_images?.filter(i => i.type === 'processed' && i.enabled !== false) || [],
+      isProductAccessory(selectedProduct)
+    );
+    const coverImageUrl = sortedProcessedForShare[0]?.url || selectedProduct.product_images?.find(i => i.type === 'raw_item')?.url;
     let shareData = { title: `Prodotto ${selectedProduct.model_code}`, text: `Dettagli: ${selectedProduct.model_code} (Var: ${selectedProduct.variant_code})\n\nApri: ${productUrl}` };
     if (coverImageUrl) {
       try {
@@ -1601,9 +1965,6 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     setIsDownloading(true);
     setIsBulkActionsMenuOpen(false);
 
-    const accessoryOrder = ['side', 'front', 'back', 'top', 'sole', 'detail'];
-    const apparelOrder = ['front', 'back', 'inner_tag', 'detail_1', 'detail_2'];
-
     try {
       const zip = new JSZip();
       const downloadedProductIds = [];
@@ -1613,22 +1974,15 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
         const product = products.find(p => p.id === productId);
         if (!product) continue;
 
-        let processedImages = product.product_images?.filter(
-          img => img.enabled !== false && img.type === 'processed'
-        ) || [];
-        
-        if (processedImages.length === 0) continue; 
-
         const isAccessory = isProductAccessory(product);
-        const targetOrder = isAccessory ? accessoryOrder : apparelOrder;
-
-        processedImages.sort((a, b) => {
-          let indexA = targetOrder.indexOf(a.angle);
-          let indexB = targetOrder.indexOf(b.angle);
-          if (indexA === -1) indexA = 999;
-          if (indexB === -1) indexB = 999;
-          return indexA - indexB;
-        });
+        const processedImages = sortProcessedImages(
+          product.product_images?.filter(
+            img => img.enabled !== false && img.type === 'processed'
+          ) || [],
+          isAccessory
+        );
+        
+        if (processedImages.length === 0) continue;
 
         const seasonName = product.collections?.collection || 'SenzaStagione';
         const folder = zip.folder(seasonName);
@@ -1799,8 +2153,12 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
   const navigateImage = (direction, e) => {
     e.stopPropagation();
     if (!selectedProduct || !fullscreenImage) return;
+    setIsFullscreenMenuOpen(false);
     
-    const processedImages = selectedProduct.product_images?.filter(img => img.type === 'processed') || [];
+    const processedImages = sortProcessedImages(
+      selectedProduct.product_images?.filter(img => img.type === 'processed') || [],
+      isProductAccessory(selectedProduct)
+    );
     const rawImages = selectedProduct.product_images?.filter(img => img.type !== 'processed') || [];
     const allImages = [...processedImages, ...rawImages];
     
@@ -1987,9 +2345,15 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                 {sortedDisplayedProducts.map((product) => {
-                  const processedImages = product.product_images?.filter(img => img.type === 'processed') || [];
+                  const processedImages = sortProcessedImages(
+                    product.product_images?.filter(img => img.type === 'processed') || [],
+                    isProductAccessory(product)
+                  );
+                  const activeProcessed = processedImages.filter(img => img.enabled !== false);
                   const rawImages = product.product_images?.filter(img => img.type === 'raw_item') || [];
-                  const coverImage = processedImages.length > 0 ? processedImages[0].url : (rawImages.length > 0 ? rawImages[0].url : null);
+                  const coverImage = activeProcessed.length > 0
+                    ? activeProcessed[0].url
+                    : (processedImages.length > 0 ? processedImages[0].url : (rawImages.length > 0 ? rawImages[0].url : null));
                   const isSelected = selectedItemIds.includes(product.id);
                   const isBookmarked = product.is_bookmarked;
                   const hasActiveRedo = product.redo?.some(r => !r.done);
@@ -2484,11 +2848,11 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                               </div>
 
                               {singlePhotoModalOpen && (
-                                <div className="mt-2 p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 animate-in fade-in">
+                                <div className="mt-2 p-3.5 rounded-2xl bg-zinc-50 border border-zinc-200 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 animate-in fade-in">
                                   <select
                                     value={singlePhotoAngle}
                                     onChange={e => setSinglePhotoAngle(e.target.value)}
-                                    className="flex-1 bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-800 outline-none focus:ring-2 focus:ring-zinc-900"
+                                    className="flex-1 min-w-[160px] bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs font-bold text-zinc-800 outline-none focus:ring-2 focus:ring-zinc-900"
                                   >
                                     {(isProductAccessory(selectedProduct) ? ACCESSORY_ANGLES : CLOTHING_ANGLES).map(a => (
                                       <option key={a.angle} value={a.angle}>{a.label}</option>
@@ -2506,14 +2870,33 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                       if (f) handleAddOrReplaceSinglePhoto(f, singlePhotoAngle, false);
                                     }}
                                   />
+                                  {selectedProduct.product_images?.some(img => img.angle === singlePhotoAngle) && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleRegenerateSinglePhotoAi(
+                                          singlePhotoAngle,
+                                          false,
+                                          !isProductAccessory(selectedProduct) && singlePhotoAngle === 'front'
+                                        )
+                                      }
+                                      disabled={isRegeneratingFlatlay || isReplacingSinglePhoto}
+                                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 active:scale-95 transition-all disabled:opacity-50"
+                                    >
+                                      {isRegeneratingFlatlay ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                                      {!isProductAccessory(selectedProduct) && (singlePhotoAngle === 'front' || singlePhotoAngle === 'back')
+                                        ? 'Rigenera Flat-Lay'
+                                        : 'Rigenera Scontorno'}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => singlePhotoInputRef.current?.click()}
-                                    disabled={isReplacingSinglePhoto}
+                                    disabled={isReplacingSinglePhoto || isRegeneratingFlatlay}
                                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-bold hover:bg-zinc-800 active:scale-95 transition-all disabled:opacity-50"
                                   >
                                     {isReplacingSinglePhoto ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
-                                    Scatta / Carica Foto
+                                    Scatta / Sostituisci
                                   </button>
                                 </div>
                               )}
@@ -2622,20 +3005,41 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                             </section>
 
                             <section>
-                                <div className="flex items-center gap-2 mb-4">
-                                  <Sparkles size={18} className="text-indigo-500" />
-                                  <h3 className="font-bold text-lg text-zinc-900">Virtual Try-On (AI)</h3>
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                  <div className="flex items-center gap-2">
+                                    <Sparkles size={18} className="text-indigo-500" />
+                                    <h3 className="font-bold text-lg text-zinc-900">Virtual Try-On (AI)</h3>
+                                  </div>
+                                  {!isProductAccessory(selectedProduct) &&
+                                    selectedProduct.product_images?.some(img => img.type === 'processed' && img.angle === 'front') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openVtonModelPicker(false)}
+                                        disabled={isRegeneratingVton}
+                                        className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 active:scale-95 transition-all disabled:opacity-50"
+                                      >
+                                        {isRegeneratingVton ? <Loader2 size={13} className="animate-spin" /> : <Users size={13} />}
+                                        {isRegeneratingVton
+                                          ? 'Generazione V-TON...'
+                                          : selectedProduct.product_images?.some(img => img.type === 'processed' && img.angle === 'vton_front')
+                                            ? 'Scegli / Cambia Modello V-TON'
+                                            : 'Scegli Modello & Genera V-TON'}
+                                      </button>
+                                    )}
                                 </div>
                                 {selectedProduct.product_images?.filter(img => img.type === 'processed').length > 0 ? (
                                     <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                                        {selectedProduct.product_images.filter(img => img.type === 'processed').map((img, i) => {
+                                        {sortProcessedImages(
+                                          selectedProduct.product_images.filter(img => img.type === 'processed'),
+                                          isProductAccessory(selectedProduct)
+                                        ).map((img, i) => {
                                           const angleQa = !selectedProduct.qa_reviewed
                                             ? selectedProduct.qa_report?.image_checks?.find(c => c.angle === img.angle && c.status !== 'passed')
                                             : null;
 
                                           return (
                                             <div 
-                                              key={i} 
+                                              key={img.id || i} 
                                               className={`relative aspect-[3/4] bg-white rounded-2xl overflow-hidden shadow-sm border cursor-zoom-in active:opacity-75 transition-all select-none ${
                                                 angleQa
                                                   ? angleQa.status === 'failed'
@@ -2650,6 +3054,11 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                               onContextMenu={(e) => { e.preventDefault(); toggleImageEnabled(img); }}
                                             >
                                                 <img src={img.url} className="w-full h-full object-cover pointer-events-none" />
+                                                {img.angle === 'vton_front' && (
+                                                  <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-zinc-900/80 backdrop-blur-sm text-white text-[10px] font-bold tracking-wider uppercase pointer-events-none flex items-center gap-1">
+                                                    <Sparkles size={10} className="text-indigo-400" /> V-TON
+                                                  </div>
+                                                )}
                                                 {angleQa && (
                                                   <div className={`absolute top-2 left-2 right-2 px-2 py-1 rounded-lg text-[10px] font-bold text-white shadow-md flex items-center gap-1 pointer-events-none ${
                                                     angleQa.status === 'failed' ? 'bg-rose-600/95' : 'bg-amber-600/95'
@@ -2777,97 +3186,321 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
           ) : (
             <>
               {/* CHIUDI FOTO */}
-              <button onClick={closeFullscreenImage} className="absolute top-6 right-6 w-12 h-12 bg-white/10 rounded-full flex items-center justify-center text-white hover:bg-white/20 active:scale-90 transition-all z-[90] backdrop-blur-lg"><X size={24} strokeWidth={2.5} /></button>
-              
-              {/* AZIONI OVERLAY FOTO */}
-              <div className="absolute top-6 left-6 flex flex-col gap-3 z-[90]">
-                
-                {/* APRI MASCHERA MODIFICA CON FOTO APERTA */}
-                <button 
-                  onClick={() => openEditModal(selectedProduct)}
-                  className="flex items-center gap-2 bg-white/10 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-white/20 active:scale-95 transition-all shadow-lg w-max"
-                >
-                  <Edit size={18} /> Modifica Info
-                </button>
-                
-                {/* AZIONE TAG: AI o Selezione */}
-                {(fullscreenImage.type === 'tag' || fullscreenImage.type === 'composition_tag' || fullscreenImage.angle === 'inner_tag' || fullscreenImage.angle === 'detail_1') && (
-                  <>
-                    <button 
-                      onClick={() => setIsTextSelectMode(!isTextSelectMode)}
-                      className={`flex items-center gap-2 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-white/20 active:scale-95 transition-all shadow-lg w-max ${isTextSelectMode ? 'bg-indigo-600/90' : 'bg-white/10'}`}
-                    >
-                      <TextSelect size={18} /> {isTextSelectMode ? 'Selezione Libera: ON' : 'Seleziona Testo (Live Text)'}
-                    </button>
-                    
-                    {fullscreenImage.type !== 'composition_tag' && (
-                      <button 
-                        onClick={handleReparseTag}
-                        disabled={isReparsing}
-                        className="flex items-center gap-2 bg-indigo-600/90 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-indigo-700 active:scale-95 transition-all shadow-lg w-max disabled:opacity-50"
-                      >
-                        {isReparsing ? <Loader2 size={18} className="animate-spin" /> : <ScanText size={18} />} 
-                        Auto-Compila da Foto (AI)
-                      </button>
-                    )}
+              <button onClick={closeFullscreenImage} className="absolute top-5 right-5 w-11 h-11 bg-zinc-900/75 border border-white/15 rounded-full flex items-center justify-center text-white hover:bg-zinc-800 active:scale-90 transition-all z-[96] backdrop-blur-xl shadow-lg"><X size={22} strokeWidth={2.5} /></button>
 
-                    {(fullscreenImage.type === 'composition_tag' || fullscreenImage.angle === 'inner_tag') && (
-                      <button 
-                        onClick={() => handleParseComposition(fullscreenImage.type === 'composition_tag' ? null : [fullscreenImage.url])}
-                        disabled={isParsingComposition}
-                        className="flex items-center gap-2 bg-emerald-600/90 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-emerald-700 active:scale-95 transition-all shadow-lg w-max disabled:opacity-50"
-                      >
-                        {isParsingComposition ? <Loader2 size={18} className="animate-spin" /> : <Tag size={18} />} 
-                        Leggi Composizione &amp; Made in (AI)
-                      </button>
-                    )}
-                  </>
-                )}
+              {/* INPUT NASCOSTO PER SOSTITUZIONE SINGOLA FOTO */}
+              <input
+                ref={fullscreenReplaceInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = null;
+                  if (f && fullscreenImage?.angle) {
+                    setIsFullscreenMenuOpen(false);
+                    handleAddOrReplaceSinglePhoto(f, fullscreenImage.angle, true);
+                  }
+                }}
+              />
 
-                {(fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') && 
-                 selectedProduct.product_images?.some(img => img.angle === fullscreenImage.angle && img.type === (fullscreenImage.type === 'processed' ? 'raw_item' : 'processed')) && (
-                  <button 
-                    onClick={handleSwapRawProcessed} 
-                    disabled={isSwapping}
-                    className="flex items-center gap-2 bg-zinc-800/90 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-zinc-700 active:scale-95 transition-all shadow-lg w-max disabled:opacity-50"
+              {/* BACKDROP INVISIBILE PER CHIUDERE IL MENU AZIONI TOCCANDO FUORI */}
+              {isFullscreenMenuOpen && (
+                <div
+                  className="fixed inset-0 z-[94]"
+                  onClick={() => setIsFullscreenMenuOpen(false)}
+                />
+              )}
+
+              {/* MENU AZIONI COLLASSABILE E ORDINATO */}
+              <div className="absolute top-5 left-5 z-[96] flex flex-col items-start gap-2.5 max-w-[calc(100vw-5.5rem)]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setIsFullscreenMenuOpen((prev) => !prev)}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold text-white border shadow-xl backdrop-blur-xl active:scale-95 transition-all ${
+                      isFullscreenMenuOpen
+                        ? 'bg-indigo-600 border-indigo-400/50'
+                        : 'bg-zinc-900/80 border-white/15 hover:bg-zinc-800/90'
+                    }`}
                   >
-                    {isSwapping ? <Loader2 size={18} className="animate-spin" /> : <ArrowLeftRight size={18} />} 
-                    {fullscreenImage.type === 'processed' ? 'Usa Originale come Definitiva' : 'Usa come Definitiva'}
-                  </button>
-                )}
-                
-                {(fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') && fullscreenImage.angle && (
-                  <>
-                    <input
-                      ref={fullscreenReplaceInputRef}
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.target.value = null;
-                        if (f) handleAddOrReplaceSinglePhoto(f, fullscreenImage.angle, true);
-                      }}
+                    {(isRegeneratingVton || isRegeneratingFlatlay || isReplacingSinglePhoto || isReparsing || isParsingComposition || isSwapping) ? (
+                      <Loader2 size={16} className="animate-spin text-indigo-300" />
+                    ) : (
+                      <SlidersHorizontal size={16} />
+                    )}
+                    <span>
+                      {isRegeneratingVton
+                        ? 'Generazione V-TON...'
+                        : isRegeneratingFlatlay
+                          ? 'Rigenerazione AI...'
+                          : isReplacingSinglePhoto
+                            ? 'Sostituzione...'
+                            : 'Azioni Foto'}
+                    </span>
+                    <ChevronDown
+                      size={15}
+                      className={`transition-transform duration-200 ${isFullscreenMenuOpen ? 'rotate-180' : ''}`}
                     />
-                    <button
-                      onClick={() => fullscreenReplaceInputRef.current?.click()}
-                      disabled={isReplacingSinglePhoto}
-                      className="flex items-center gap-2 bg-amber-600/90 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-amber-700 active:scale-95 transition-all shadow-lg w-max disabled:opacity-50"
-                    >
-                      {isReplacingSinglePhoto ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
-                      {isReplacingSinglePhoto ? 'Sostituzione...' : 'Sostituisci solo questa foto'}
-                    </button>
-                  </>
-                )}
+                  </button>
 
-                <button 
-                  onClick={() => setIsEditingImage(true)}
-                  className="flex items-center gap-2 bg-white/10 backdrop-blur-lg text-white px-4 py-3 rounded-full hover:bg-white/20 active:scale-95 transition-all shadow-lg w-max"
-                >
-                  <Crop size={18} />
-                  {(fullscreenImage.type === 'tag' || fullscreenImage.type === 'composition_tag') ? 'Ritaglia Etichetta' : 'Centra / Ritaglia'}
-                </button>
+                  {/* Pill discreto angolo corrente */}
+                  <span className="px-3 py-1.5 rounded-full bg-zinc-900/65 border border-white/10 backdrop-blur-md text-[11px] font-bold uppercase tracking-wider text-zinc-200 pointer-events-none">
+                    {fullscreenImage.angle === 'vton_front'
+                      ? 'V-TON Indossato'
+                      : fullscreenImage.type === 'tag'
+                        ? 'Cartellino Prezzo'
+                        : fullscreenImage.type === 'composition_tag'
+                          ? 'Cartellino Composizione'
+                          : `${fullscreenImage.type === 'processed' ? 'AI' : 'Originale'} • ${fullscreenImage.angle || 'Foto'}`}
+                  </span>
+
+                  {isTextSelectMode && (
+                    <button
+                      type="button"
+                      onClick={() => setIsTextSelectMode(false)}
+                      className="px-3 py-1.5 rounded-full bg-indigo-600 text-white text-[11px] font-bold shadow-md"
+                    >
+                      Live Text ON ✕
+                    </button>
+                  )}
+                </div>
+
+                {isFullscreenMenuOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-72 sm:w-80 max-h-[75vh] overflow-y-auto rounded-3xl bg-zinc-900/95 backdrop-blur-2xl border border-white/15 shadow-2xl p-2 text-white divide-y divide-white/10 animate-in fade-in zoom-in-95 duration-150"
+                  >
+                    {/* SEZIONE 1: RIGENERAZIONE & INTELLIGENZA ARTIFICIALE */}
+                    {(fullscreenImage.angle === 'vton_front' ||
+                      ((fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') &&
+                        fullscreenImage.angle &&
+                        fullscreenImage.angle !== 'vton_front') ||
+                      fullscreenImage.type === 'tag' ||
+                      fullscreenImage.type === 'composition_tag' ||
+                      fullscreenImage.angle === 'inner_tag' ||
+                      fullscreenImage.angle === 'detail_1') && (
+                      <div className="py-1.5 space-y-1">
+                        <p className="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-zinc-400">
+                          Intelligenza Artificiale
+                        </p>
+
+                        {fullscreenImage.type === 'processed' && fullscreenImage.angle === 'vton_front' && (
+                          <button
+                            type="button"
+                            onClick={() => openVtonModelPicker(true)}
+                            disabled={isRegeneratingVton}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-indigo-600/30 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                          >
+                            <div className="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center shrink-0">
+                              <Users size={16} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-white leading-tight">Scegli Modello / Rigenera V-TON</p>
+                              <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">Seleziona il modello studio o rielabora</p>
+                            </div>
+                          </button>
+                        )}
+
+                        {(fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') &&
+                          fullscreenImage.angle &&
+                          fullscreenImage.angle !== 'vton_front' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRegenerateSinglePhotoAi(fullscreenImage.angle, true, false)}
+                                disabled={isRegeneratingFlatlay}
+                                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-indigo-600/30 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                              >
+                                <div className="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center shrink-0">
+                                  <RefreshCw size={16} className={isRegeneratingFlatlay ? 'animate-spin' : ''} />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-bold text-white leading-tight">
+                                    {!isProductAccessory(selectedProduct) &&
+                                    (fullscreenImage.angle === 'front' || fullscreenImage.angle === 'back')
+                                      ? 'Rigenera Flat-Lay'
+                                      : 'Rigenera Scontorno AI'}
+                                  </p>
+                                  <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">
+                                    Rielabora dallo scatto originale senza riscattare
+                                  </p>
+                                </div>
+                              </button>
+
+                              {!isProductAccessory(selectedProduct) && fullscreenImage.angle === 'front' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRegenerateSinglePhotoAi('front', true, true)}
+                                  disabled={isRegeneratingFlatlay || isRegeneratingVton}
+                                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-indigo-600/30 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                                >
+                                  <div className="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center shrink-0">
+                                    <Sparkles size={16} />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-bold text-white leading-tight">Rigenera Flat-Lay + V-TON</p>
+                                    <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">
+                                      Aggiorna sia il Fronte steso sia il modello indossato
+                                    </p>
+                                  </div>
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                        {(fullscreenImage.type === 'tag' || fullscreenImage.angle === 'inner_tag' || fullscreenImage.angle === 'detail_1') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsFullscreenMenuOpen(false);
+                              handleReparseTag();
+                            }}
+                            disabled={isReparsing}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                          >
+                            <div className="w-8 h-8 rounded-xl bg-blue-500/20 text-blue-300 flex items-center justify-center shrink-0">
+                              <ScanText size={16} />
+                            </div>
+                            <span className="font-bold text-white">Auto-Compila Dati da Foto (AI)</span>
+                          </button>
+                        )}
+
+                        {(fullscreenImage.type === 'composition_tag' || fullscreenImage.angle === 'inner_tag') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsFullscreenMenuOpen(false);
+                              handleParseComposition(
+                                fullscreenImage.type === 'composition_tag' ? null : [fullscreenImage.url]
+                              );
+                            }}
+                            disabled={isParsingComposition}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                          >
+                            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                              <Tag size={16} />
+                            </div>
+                            <span className="font-bold text-white">Leggi Composizione &amp; Made in</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* SEZIONE 2: GESTIONE SCATTO & RITAGLIO */}
+                    <div className="py-1.5 space-y-1">
+                      <p className="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-zinc-400">
+                        Modifica Scatto
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsFullscreenMenuOpen(false);
+                          setIsEditingImage(true);
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-white/10 text-zinc-200 flex items-center justify-center shrink-0">
+                          <Crop size={16} />
+                        </div>
+                        <span className="font-bold text-white">
+                          {(fullscreenImage.type === 'tag' || fullscreenImage.type === 'composition_tag')
+                            ? 'Ritaglia Etichetta'
+                            : 'Centra / Ritaglia Foto'}
+                        </span>
+                      </button>
+
+                      {(fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') &&
+                        fullscreenImage.angle &&
+                        fullscreenImage.angle !== 'vton_front' && (
+                          <button
+                            type="button"
+                            onClick={() => fullscreenReplaceInputRef.current?.click()}
+                            disabled={isReplacingSinglePhoto}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                          >
+                            <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                              <Camera size={16} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-white leading-tight">Sostituisci questa foto</p>
+                              <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">Scatta o carica un nuovo file</p>
+                            </div>
+                          </button>
+                        )}
+
+                      {(fullscreenImage.type === 'processed' || fullscreenImage.type === 'raw_item') &&
+                        selectedProduct.product_images?.some(
+                          img =>
+                            img.angle === fullscreenImage.angle &&
+                            img.type === (fullscreenImage.type === 'processed' ? 'raw_item' : 'processed')
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsFullscreenMenuOpen(false);
+                              handleSwapRawProcessed();
+                            }}
+                            disabled={isSwapping}
+                            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                          >
+                            <div className="w-8 h-8 rounded-xl bg-white/10 text-zinc-200 flex items-center justify-center shrink-0">
+                              <ArrowLeftRight size={16} />
+                            </div>
+                            <span className="font-bold text-white">
+                              {fullscreenImage.type === 'processed'
+                                ? 'Usa Originale come Definitiva'
+                                : 'Usa questa come Definitiva'}
+                            </span>
+                          </button>
+                        )}
+                    </div>
+
+                    {/* SEZIONE 3: SCHEDA PRODOTTO & TESTO */}
+                    <div className="py-1.5 space-y-1">
+                      <p className="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-zinc-400">
+                        Prodotto &amp; Strumenti
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsFullscreenMenuOpen(false);
+                          openEditModal(selectedProduct);
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-white/10 text-zinc-200 flex items-center justify-center shrink-0">
+                          <Edit size={16} />
+                        </div>
+                        <span className="font-bold text-white">Modifica Info Prodotto</span>
+                      </button>
+
+                      {(fullscreenImage.type === 'tag' ||
+                        fullscreenImage.type === 'composition_tag' ||
+                        fullscreenImage.angle === 'inner_tag' ||
+                        fullscreenImage.angle === 'detail_1') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsTextSelectMode(!isTextSelectMode);
+                            setIsFullscreenMenuOpen(false);
+                          }}
+                          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/10 text-left text-xs sm:text-sm font-semibold transition-colors"
+                        >
+                          <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${isTextSelectMode ? 'bg-indigo-500 text-white' : 'bg-white/10 text-zinc-200'}`}>
+                            <TextSelect size={16} />
+                          </div>
+                          <span className="font-bold text-white">
+                            {isTextSelectMode ? 'Disattiva Selezione Testo' : 'Seleziona Testo (Live Text)'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* NAVIGAZIONE */}
@@ -2895,6 +3528,153 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
             </>
           )}
 
+        </div>
+      )}
+
+      {/* --- MODALE SCELTA MODELLO V-TON --- */}
+      {isModelPickerOpen && selectedProduct && (
+        <div
+          onClick={() => setIsModelPickerOpen(false)}
+          className="fixed inset-0 z-[115] bg-zinc-950/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] animate-in zoom-in-95 duration-150"
+          >
+            <header className="px-5 py-4 border-b border-zinc-100 bg-zinc-50 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-black text-lg text-zinc-900 flex items-center gap-2">
+                  <Users size={18} className="text-indigo-600" />
+                  Scegli Modello per Virtual Try-On
+                </h3>
+                <p className="text-xs text-zinc-500 font-medium mt-0.5">
+                  {selectedProduct.fit
+                    ? `Vestibilità applicata al V-TON: "${selectedProduct.fit}"`
+                    : 'Tocca un modello per generare subito l’indossato su sfondo bianco puro'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsModelPickerOpen(false)}
+                className="p-2 rounded-full bg-white border border-zinc-200 text-zinc-500 hover:text-zinc-900"
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="px-5 pt-3 pb-2 flex items-center justify-between gap-2 border-b border-zinc-100">
+              <div className="inline-flex bg-zinc-100 p-1 rounded-xl">
+                {[
+                  { id: 'donna', label: 'Donna' },
+                  { id: 'uomo', label: 'Uomo' },
+                  { id: 'all', label: 'Tutti' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setModelPickerGenderTab(tab.id)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      modelPickerGenderTab === tab.id
+                        ? 'bg-white text-zinc-900 shadow-sm'
+                        : 'text-zinc-500 hover:text-zinc-800'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleRegenerateVton({
+                    switchModel: Boolean(selectedProduct.vton_model_id),
+                    fromFullscreen: modelPickerFromFullscreen,
+                  })
+                }
+                disabled={isRegeneratingVton}
+                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+              >
+                <Wand2 size={13} /> Scelta Automatica
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1">
+              {isLoadingVtonModels ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-500">
+                  <Loader2 size={24} className="animate-spin text-indigo-600" />
+                  <p className="text-xs font-bold">Caricamento modelli studio...</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+                  {availableVtonModels
+                    .filter(
+                      (m) =>
+                        m.is_active !== false &&
+                        (modelPickerGenderTab === 'all' ||
+                          m.gender?.toLowerCase() === modelPickerGenderTab)
+                    )
+                    .map((model) => {
+                      const poses = model.ai_poses || [];
+                      const catPose = poses.find(
+                        (p) => p.category_id === selectedProduct.category_id && p.angle === 'front'
+                      );
+                      const fallbackPose = poses.find((p) => p.angle === 'front') || poses[0];
+                      const previewUrl =
+                        catPose?.base_image_url ||
+                        model.default_image_url ||
+                        fallbackPose?.base_image_url ||
+                        null;
+                      const isCurrent = selectedProduct.vton_model_id === model.id;
+
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          onClick={() =>
+                            handleRegenerateVton({
+                              chosenModelId: model.id,
+                              fromFullscreen: modelPickerFromFullscreen,
+                            })
+                          }
+                          className={`group text-left rounded-2xl p-2 border transition-all active:scale-[0.98] flex flex-col ${
+                            isCurrent
+                              ? 'border-indigo-600 ring-2 ring-indigo-600/30 bg-indigo-50/30'
+                              : 'border-zinc-200 hover:border-zinc-400 bg-white'
+                          }`}
+                        >
+                          <div className="w-full aspect-[3/4] rounded-xl bg-zinc-50 overflow-hidden relative border border-zinc-100 mb-2">
+                            {previewUrl ? (
+                              <img
+                                src={previewUrl}
+                                alt={model.name}
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-zinc-300">
+                                <Users size={24} />
+                              </div>
+                            )}
+                            {isCurrent && (
+                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black uppercase shadow-sm">
+                                Attuale
+                              </span>
+                            )}
+                          </div>
+                          <div className="px-1">
+                            <p className="font-black text-sm text-zinc-900 truncate">{model.name}</p>
+                            <p className="text-[11px] text-zinc-500 truncate">
+                              {model.notes || (isCurrent ? 'Tocca per rigenerare' : `Modello ${model.gender}`)}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

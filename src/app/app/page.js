@@ -5,6 +5,7 @@ import NewProductPanel from '../../../components/NewProductPanel';
 import Sidebar from '../../../components/Sidebar';
 import InventoryView from '../../../components/InventoryView';
 import SeasonsView from '../../../components/SeasonsView';
+import ModelsView from '../../../components/ModelsView';
 import { Plus, Menu, Search, X, ScanLine, WifiOff, CloudUpload, Loader2 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import imageCompression from 'browser-image-compression';
@@ -349,12 +350,22 @@ export default function AppHome() {
             <button onClick={openSidebar} className="p-2 -ml-2 text-zinc-800 bg-white shadow-sm border border-zinc-200 rounded-full active:scale-95"><Menu size={24} /></button>
             <div>
               <p className="text-sm font-medium text-zinc-500 mb-0.5">Bentornato, {worker.name}</p>
-              <h1 className="text-2xl font-black text-zinc-900 tracking-tight">{searchQuery ? 'Ricerca' : currentView === 'inventory' ? 'Inventario' : 'Stagioni'}</h1>
+              <h1 className="text-2xl font-black text-zinc-900 tracking-tight">
+                {currentView === 'seasons'
+                  ? 'Stagioni'
+                  : currentView === 'models'
+                    ? 'Modelli V-TON'
+                    : searchQuery
+                      ? 'Ricerca'
+                      : currentView === 'my-products'
+                        ? 'I Miei Prodotti'
+                        : 'Inventario'}
+              </h1>
             </div>
           </div>
         </div>
 
-        {currentView !== 'seasons' && (
+        {currentView !== 'seasons' && currentView !== 'models' && (
           <div className="relative mt-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={18} />
             <input type="text" placeholder="Cerca EAN o modello..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full bg-white border border-zinc-200 rounded-xl pl-10 pr-12 py-3 text-sm font-medium text-zinc-900 outline-none focus:ring-2 focus:ring-zinc-900 shadow-sm" />
@@ -362,7 +373,7 @@ export default function AppHome() {
           </div>
         )}
 
-        {currentView !== 'seasons' && (
+        {currentView !== 'seasons' && currentView !== 'models' && (
           <div className="flex gap-2 overflow-x-auto hide-scrollbar pb-2">
             {filterOptions.map(f => (
               <button key={f.id} onClick={() => setActiveFilter(f.id)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap border ${activeFilter === f.id ? 'bg-zinc-900 text-white border-zinc-900 shadow-md' : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50'}`}>
@@ -374,7 +385,11 @@ export default function AppHome() {
       </header>
 
       <main>
-        {currentView === 'seasons' ? <SeasonsView /> : (
+        {currentView === 'seasons' ? (
+          <SeasonsView />
+        ) : currentView === 'models' ? (
+          <ModelsView />
+        ) : (
           <InventoryView 
             viewMode={currentView} 
             workerId={worker.id} 
@@ -393,7 +408,7 @@ export default function AppHome() {
         )}
       </main>
 
-      {currentView !== 'seasons' && !isSelecting && (
+      {currentView !== 'seasons' && currentView !== 'models' && !isSelecting && (
         <div className="fixed bottom-8 left-0 right-0 flex justify-center z-20 pointer-events-none animate-in slide-in-from-bottom-8">
           <input type="file" accept="image/*" capture="environment" className="hidden" ref={tagCaptureRef} onChange={handleInitialTagCapture} />
           <button onClick={() => tagCaptureRef.current.click()} className="pointer-events-auto w-16 h-16 bg-zinc-950 text-white rounded-full flex items-center justify-center shadow-lg active:scale-95 border-4 border-zinc-50"><Plus size={32} strokeWidth={2.5} /></button>

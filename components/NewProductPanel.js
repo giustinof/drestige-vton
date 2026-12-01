@@ -804,7 +804,7 @@ export default function NewProductPanel({ onClose, workerId, categories, initial
                 <p>
                   {isAccessory
                     ? "Poggia l'oggetto su una superficie pulita. L'AI rimuoverà lo sfondo e aggiungerà ombre realistiche."
-                    : "Stendi il capo per Fronte e Retro (elaborati in Flat Lay). Etichette e dettagli verranno scontornati mantenendo la prospettiva originale."}
+                    : "Stendi il capo per Fronte e Retro: verranno generati i Flat-Lay e dalla foto Fronte verrà creato automaticamente anche il Virtual Try-On su modello. Etichette e dettagli verranno scontornati."}
                 </p>
               </div>
 

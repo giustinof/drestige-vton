@@ -1,10 +1,11 @@
 "use client"
-import { Package, User, CalendarDays, LogOut, X } from 'lucide-react';
+import { Package, User, CalendarDays, Users, LogOut, X } from 'lucide-react';
 
 export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, onLogout, onVersionClick }) {
   const menuItems = [
     { id: 'inventory', label: 'Inventario', icon: Package },
     { id: 'my-products', label: 'I Miei Prodotti', icon: User },
+    { id: 'models', label: 'Modelli V-TON', icon: Users },
     { id: 'seasons', label: 'Stagioni', icon: CalendarDays },
   ];
 
@@ -65,7 +66,7 @@ export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, 
             onClick={onVersionClick}
             className="text-center cursor-pointer hover:bg-zinc-50 p-2 rounded-xl transition-colors select-none"
           >
-            <p className="text-xs text-zinc-500 font-bold underline decoration-zinc-300 underline-offset-4">Drestige V-TON v.1.4.2</p>
+            <p className="text-xs text-zinc-500 font-bold underline decoration-zinc-300 underline-offset-4">Drestige V-TON v.1.4.4</p>
           </div>
         </div>
       </div>

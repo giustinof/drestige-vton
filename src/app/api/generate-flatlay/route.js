@@ -12,7 +12,7 @@ export async function POST(req) {
   let angle = 'sconosciuto';
   try {
     const body = await req.json();
-    const { productId, garmentImageUrl } = body;
+    const { productId, garmentImageUrl, replaceExisting = false, promptOverride = '' } = body;
     if (body.angle) angle = body.angle;
 
     if (!garmentImageUrl) {
@@ -24,6 +24,8 @@ export async function POST(req) {
       garmentImageUrl,
       angle,
       mode: 'flatlay',
+      replaceExisting: Boolean(replaceExisting),
+      promptOverride,
     });
 
     return NextResponse.json(result);
