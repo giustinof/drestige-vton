@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { requireWorkerAuth } from '../../../../lib/auth';
 import { processDueJobs } from '../../../../lib/pipelineRunner';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
-export async function POST(req) {
+export const POST = withApiErrorLogging('/api/process-queue', async function POST(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -26,11 +27,12 @@ export async function POST(req) {
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
     console.error('[Process Queue] Errore:', error);
+    attachRequestError(req, error);
     return NextResponse.json({ error: error.message || 'Errore coda' }, { status: 500 });
   }
-}
+});
 
-export async function GET(req) {
+export const GET = withApiErrorLogging('/api/process-queue', async function GET(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -41,6 +43,7 @@ export async function GET(req) {
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
     console.error('[Process Queue GET] Errore:', error);
+    attachRequestError(req, error);
     return NextResponse.json({ error: error.message || 'Errore coda' }, { status: 500 });
   }
-}
+});

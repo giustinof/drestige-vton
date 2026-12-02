@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireWorkerAuth } from '../../../../lib/auth';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 import {
   extractCompositionFromDataUrls,
   extractCompositionFromImageUrls,
@@ -9,7 +10,7 @@ import {
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
-export async function POST(req) {
+export const POST = withApiErrorLogging('/api/parse-composition', async function POST(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -47,9 +48,10 @@ export async function POST(req) {
     return NextResponse.json(result);
   } catch (error) {
     console.error('Errore DeepSeek OCR Composizione:', error);
+    attachRequestError(req, error);
     return NextResponse.json(
-      { error: 'Errore durante la lettura del cartellino composizione' },
+      { error: error.message || 'Errore durante la lettura del cartellino composizione' },
       { status: 500 }
     );
   }
-}
+});

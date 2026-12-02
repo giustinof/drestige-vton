@@ -1,12 +1,17 @@
 "use client"
-import { Package, User, CalendarDays, Users, LogOut, X } from 'lucide-react';
+import { Package, User, CalendarDays, Users, Terminal, LogOut, X } from 'lucide-react';
 
-export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, onLogout, onVersionClick }) {
+export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, onLogout, onVersionClick, isDev = false }) {
   const menuItems = [
     { id: 'inventory', label: 'Inventario', icon: Package },
     { id: 'my-products', label: 'I Miei Prodotti', icon: User },
-    { id: 'models', label: 'Modelli V-TON', icon: Users },
     { id: 'seasons', label: 'Stagioni', icon: CalendarDays },
+    ...(isDev
+      ? [
+          { id: 'models', label: 'Modelli V-TON', icon: Users, devOnly: true },
+          { id: 'logs', label: 'Log di Sistema', icon: Terminal, devOnly: true },
+        ]
+      : []),
   ];
 
   return (
@@ -48,7 +53,14 @@ export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, 
                 }`}
               >
                 <Icon size={20} />
-                {item.label}
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.devOnly && (
+                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-500'
+                  }`}>
+                    DEV
+                  </span>
+                )}
               </button>
             );
           })}
@@ -66,7 +78,7 @@ export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, 
             onClick={onVersionClick}
             className="text-center cursor-pointer hover:bg-zinc-50 p-2 rounded-xl transition-colors select-none"
           >
-            <p className="text-xs text-zinc-500 font-bold underline decoration-zinc-300 underline-offset-4">Drestige V-TON v.1.4.4</p>
+            <p className="text-xs text-zinc-500 font-bold underline decoration-zinc-300 underline-offset-4">Drestige V-TON v.1.4.5</p>
           </div>
         </div>
       </div>

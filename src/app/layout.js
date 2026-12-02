@@ -1,6 +1,7 @@
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import InstallPrompt from "../../components/InstallPrompt";
+import ClientErrorMonitor from "../../components/ClientErrorMonitor";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,6 +42,7 @@ export default function RootLayout({ children }) {
         <link rel="apple-touch-icon" href="/icon-192x192.png" />
       </head>
       <body className="min-h-full flex flex-col bg-[#09090b] text-white relative">
+        <ClientErrorMonitor />
         <InstallPrompt />
         {children}
         

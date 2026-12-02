@@ -2,10 +2,11 @@ import { NextResponse } from 'next/server';
 import { Genlook } from "@genlook/api";
 import { supabase } from '../../../../lib/supabase';
 import { requireWorkerAuth } from '../../../../lib/auth';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 
 const genlookClient = new Genlook({ apiKey: process.env.GENLOOK_API_KEY });
 
-export async function POST(req) {
+export const POST = withApiErrorLogging('/api/generate-genlook', async function POST(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -98,6 +99,7 @@ export async function POST(req) {
 
   } catch (error) {
     console.error(`Errore Genlook (${angle}):`, error);
+    attachRequestError(req, error, { metadata: { angle } });
     return NextResponse.json({ error: error.message || 'Errore generazione' }, { status: 500 });
   }
-}
+});

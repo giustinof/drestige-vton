@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import OpenAI from 'openai';
 import { requireWorkerAuth } from '../../../../lib/auth';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 
 const openai = new OpenAI({
   baseURL: 'https://api.deepseek.com', 
   apiKey: process.env.DEEPSEEK_API_KEY,
 });
 
-export async function POST(req) {
+export const POST = withApiErrorLogging('/api/parse-tag', async function POST(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -62,6 +63,7 @@ export async function POST(req) {
 
   } catch (error) {
     console.error("Errore DeepSeek OCR:", error);
-    return NextResponse.json({ error: 'Errore durante la lettura del cartellino' }, { status: 500 });
+    attachRequestError(req, error);
+    return NextResponse.json({ error: error.message || 'Errore durante la lettura del cartellino' }, { status: 500 });
   }
-}
+});

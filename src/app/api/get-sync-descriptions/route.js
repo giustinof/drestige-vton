@@ -1,6 +1,7 @@
 // src/app/api/get-sync-descriptions/route.js
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,7 +29,7 @@ async function runInBatches(items, batchSize, fn) {
   return results;
 }
 
-export async function GET(req) {
+export const GET = withApiErrorLogging('/api/get-sync-descriptions', async function GET(req) {
   try {
     const { searchParams } = new URL(req.url);
     const dateParam = searchParams.get('date');
@@ -155,6 +156,7 @@ export async function GET(req) {
 
   } catch (error) {
     console.error("Errore API Get Sync Descriptions:", error);
+    attachRequestError(req, error);
     return NextResponse.json({ error: error.message || "Errore del server" }, { status: 500 });
   }
-}
+});

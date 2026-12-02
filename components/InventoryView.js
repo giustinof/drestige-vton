@@ -99,7 +99,7 @@ const sortProcessedImages = (images = [], isAccessory = false) => {
   });
 };
 
-export default function InventoryView({ viewMode, workerId, refreshKey, searchQuery, activeFilter, scannedEan, setScannedEan, onRedoProduct, onSelectionModeChange }) {
+export default function InventoryView({ viewMode, workerId, isDev = false, refreshKey, searchQuery, activeFilter, scannedEan, setScannedEan, onRedoProduct, onSelectionModeChange }) {
   const ITEMS_PER_PAGE = 500;
   const [currentPage, setCurrentPage] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -198,7 +198,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     if (activeFilter === 'downloaded') return p.status === 'downloaded';
     if (p.status === 'downloaded') return false;
 
-    if (activeFilter === 'qa-alert') {
+    if (isDev && activeFilter === 'qa-alert') {
       return (p.qa_status === 'warning' || p.qa_status === 'failed') && !p.qa_reviewed;
     }
 
@@ -214,6 +214,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
     const aNeedsRedo = a.redo?.some(r => !r.done) ? 1 : 0;
     const bNeedsRedo = b.redo?.some(r => !r.done) ? 1 : 0;
     if (bNeedsRedo !== aNeedsRedo) return bNeedsRedo - aNeedsRedo;
+    if (!isDev) return 0;
     const aQaCrit = !a.qa_reviewed && a.qa_status === 'failed' ? 2 : (!a.qa_reviewed && a.qa_status === 'warning' ? 1 : 0);
     const bQaCrit = !b.qa_reviewed && b.qa_status === 'failed' ? 2 : (!b.qa_reviewed && b.qa_status === 'warning' ? 1 : 0);
     return bQaCrit - aQaCrit;
@@ -261,7 +262,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
 
     if (activeFilter === 'downloaded') {
        query = query.eq('status', 'downloaded');
-    } else if (activeFilter === 'qa-alert') {
+    } else if (isDev && activeFilter === 'qa-alert') {
        query = query.neq('status', 'downloaded').in('qa_status', ['warning', 'failed']).eq('qa_reviewed', false);
     } else {
        query = query.neq('status', 'downloaded');
@@ -2305,9 +2306,11 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                     <button onClick={handleBulkReprocessPhotos} disabled={processQueue.active} className="flex items-center gap-3 w-full p-3 rounded-xl hover:bg-zinc-50 text-sm font-semibold text-zinc-700 transition-colors disabled:opacity-50 text-left">
                       <Images size={16} /> Rielabora Foto AI
                     </button>
-                    <button onClick={handleBulkQaCheck} disabled={isBulkQaChecking || processQueue.active} className="flex items-center gap-3 w-full p-3 rounded-xl hover:bg-emerald-50 text-sm font-semibold text-emerald-700 transition-colors disabled:opacity-50 text-left">
-                      {isBulkQaChecking ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />} Controllo QA Anti-Allucinazioni
-                    </button>
+                    {isDev && (
+                      <button onClick={handleBulkQaCheck} disabled={isBulkQaChecking || processQueue.active} className="flex items-center gap-3 w-full p-3 rounded-xl hover:bg-emerald-50 text-sm font-semibold text-emerald-700 transition-colors disabled:opacity-50 text-left">
+                        {isBulkQaChecking ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />} Controllo QA Anti-Allucinazioni
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -2383,19 +2386,19 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                         </div>
                       )}
 
-                      {!product.processing_error && !hasActiveRedo && !isSelected && !product.qa_reviewed && product.qa_status === 'failed' && (
+                      {isDev && !product.processing_error && !hasActiveRedo && !isSelected && !product.qa_reviewed && product.qa_status === 'failed' && (
                         <div className="absolute top-3 left-3 bg-rose-600 text-white text-[10px] tracking-wider font-black px-2 py-1 rounded-md z-1 shadow-sm flex items-center gap-1">
                           <ShieldAlert size={10} strokeWidth={3} /> QA CRITICO
                         </div>
                       )}
 
-                      {!product.processing_error && !hasActiveRedo && !isSelected && !product.qa_reviewed && product.qa_status === 'warning' && (
+                      {isDev && !product.processing_error && !hasActiveRedo && !isSelected && !product.qa_reviewed && product.qa_status === 'warning' && (
                         <div className="absolute top-3 left-3 bg-amber-500 text-white text-[10px] tracking-wider font-black px-2 py-1 rounded-md z-1 shadow-sm flex items-center gap-1">
                           <ShieldAlert size={10} strokeWidth={3} /> VERIFICA QA
                         </div>
                       )}
 
-                      {!product.processing_error && !hasActiveRedo && !isSelected && (product.qa_reviewed || product.qa_status === 'passed' || product.qa_status === 'auto_fixed') && (
+                      {isDev && !product.processing_error && !hasActiveRedo && !isSelected && (product.qa_reviewed || product.qa_status === 'passed' || product.qa_status === 'auto_fixed') && (
                         <div className="absolute bottom-[58px] right-3 bg-emerald-600/90 text-white p-1 rounded-full z-1 shadow-sm" title="Verificato dal Controllore QA">
                           <ShieldCheck size={12} strokeWidth={2.5} />
                         </div>
@@ -2902,7 +2905,8 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                               )}
                             </section>
 
-                            {/* PANNELLO MEGA CONTROLLORE ANTI-ALLUCINAZIONI (QA) */}
+                            {/* PANNELLO MEGA CONTROLLORE ANTI-ALLUCINAZIONI (QA) — VISIBILE SOLO A DEV-* */}
+                            {isDev && (
                             <section className={`p-5 rounded-2xl border shadow-sm space-y-3 ${
                               !selectedProduct.qa_reviewed && selectedProduct.qa_status === 'failed'
                                 ? 'bg-rose-50/70 border-rose-200'
@@ -3003,6 +3007,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                 </>
                               )}
                             </section>
+                            )}
 
                             <section>
                                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -3033,7 +3038,7 @@ export default function InventoryView({ viewMode, workerId, refreshKey, searchQu
                                           selectedProduct.product_images.filter(img => img.type === 'processed'),
                                           isProductAccessory(selectedProduct)
                                         ).map((img, i) => {
-                                          const angleQa = !selectedProduct.qa_reviewed
+                                          const angleQa = isDev && !selectedProduct.qa_reviewed
                                             ? selectedProduct.qa_report?.image_checks?.find(c => c.angle === img.angle && c.status !== 'passed')
                                             : null;
 

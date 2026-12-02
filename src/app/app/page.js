@@ -6,6 +6,8 @@ import Sidebar from '../../../components/Sidebar';
 import InventoryView from '../../../components/InventoryView';
 import SeasonsView from '../../../components/SeasonsView';
 import ModelsView from '../../../components/ModelsView';
+import LogsView from '../../../components/LogsView';
+import { isDevWorker } from '../../../lib/roles';
 import { Plus, Menu, Search, X, ScanLine, WifiOff, CloudUpload, Loader2 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import imageCompression from 'browser-image-compression';
@@ -82,9 +84,11 @@ export default function AppHome() {
   const tagCaptureRef = useRef(null);
   const [isSelecting, setIsSelecting] = useState(false);
 
+  const isDev = isDevWorker(worker);
+
   const filterOptions = [
     { id: 'all', label: 'Tutti' },
-    { id: 'qa-alert', label: '⚠️ Da Controllare (QA)' },
+    ...(isDev ? [{ id: 'qa-alert', label: '⚠️ Da Controllare (QA)' }] : []),
     { id: 'processing', label: 'In Elaborazione' },
     { id: 'done', label: 'Pronti' },
     { id: 'no-photo', label: 'Senza Foto' },
@@ -132,7 +136,11 @@ export default function AppHome() {
             try {
               const sessionRes = await fetch('/api/auth/session');
               const sessionData = await sessionRes.json();
-              if (!sessionData?.authenticated && parsedWorker?.code) {
+              if (sessionData?.authenticated && sessionData?.worker) {
+                const mergedWorker = { ...parsedWorker, ...sessionData.worker };
+                setWorker(mergedWorker);
+                localStorage.setItem('drestige_worker', JSON.stringify(mergedWorker));
+              } else if (!sessionData?.authenticated && parsedWorker?.code) {
                 await fetch('/api/auth/login', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -317,9 +325,12 @@ export default function AppHome() {
     );
   }
 
+  const isManagementView =
+    currentView === 'seasons' || (isDev && (currentView === 'models' || currentView === 'logs'));
+
   return (
     <div className="min-h-screen bg-zinc-50 relative">
-      <Sidebar isOpen={isSidebarOpen} onClose={closeSidebar} currentView={currentView} setCurrentView={setCurrentView} onLogout={handleLogout} onVersionClick={openChangelog} />
+      <Sidebar isOpen={isSidebarOpen} onClose={closeSidebar} currentView={currentView} setCurrentView={setCurrentView} onLogout={handleLogout} onVersionClick={openChangelog} isDev={isDev} />
 
       {(!isOnline || offlineCount > 0 || offlineSyncProgress) && (
         <div className={`px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-3 ${!isOnline ? 'bg-amber-500 text-white' : 'bg-indigo-600 text-white'}`}>
@@ -353,19 +364,21 @@ export default function AppHome() {
               <h1 className="text-2xl font-black text-zinc-900 tracking-tight">
                 {currentView === 'seasons'
                   ? 'Stagioni'
-                  : currentView === 'models'
+                  : isDev && currentView === 'models'
                     ? 'Modelli V-TON'
-                    : searchQuery
-                      ? 'Ricerca'
-                      : currentView === 'my-products'
-                        ? 'I Miei Prodotti'
-                        : 'Inventario'}
+                    : isDev && currentView === 'logs'
+                      ? 'Log di Sistema'
+                      : searchQuery
+                        ? 'Ricerca'
+                        : currentView === 'my-products'
+                          ? 'I Miei Prodotti'
+                          : 'Inventario'}
               </h1>
             </div>
           </div>
         </div>
 
-        {currentView !== 'seasons' && currentView !== 'models' && (
+        {!isManagementView && (
           <div className="relative mt-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={18} />
             <input type="text" placeholder="Cerca EAN o modello..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full bg-white border border-zinc-200 rounded-xl pl-10 pr-12 py-3 text-sm font-medium text-zinc-900 outline-none focus:ring-2 focus:ring-zinc-900 shadow-sm" />
@@ -373,7 +386,7 @@ export default function AppHome() {
           </div>
         )}
 
-        {currentView !== 'seasons' && currentView !== 'models' && (
+        {!isManagementView && (
           <div className="flex gap-2 overflow-x-auto hide-scrollbar pb-2">
             {filterOptions.map(f => (
               <button key={f.id} onClick={() => setActiveFilter(f.id)} className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap border ${activeFilter === f.id ? 'bg-zinc-900 text-white border-zinc-900 shadow-md' : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50'}`}>
@@ -387,15 +400,18 @@ export default function AppHome() {
       <main>
         {currentView === 'seasons' ? (
           <SeasonsView />
-        ) : currentView === 'models' ? (
+        ) : isDev && currentView === 'models' ? (
           <ModelsView />
+        ) : isDev && currentView === 'logs' ? (
+          <LogsView />
         ) : (
           <InventoryView 
-            viewMode={currentView} 
+            viewMode={currentView === 'models' || currentView === 'logs' ? 'inventory' : currentView} 
             workerId={worker.id} 
+            isDev={isDev}
             refreshKey={refreshKey} 
             searchQuery={searchQuery} 
-            activeFilter={activeFilter} 
+            activeFilter={!isDev && activeFilter === 'qa-alert' ? 'all' : activeFilter} 
             scannedEan={scannedEan} 
             setScannedEan={setScannedEan}
             onSelectionModeChange={setIsSelecting}
@@ -408,7 +424,7 @@ export default function AppHome() {
         )}
       </main>
 
-      {currentView !== 'seasons' && currentView !== 'models' && !isSelecting && (
+      {!isManagementView && !isSelecting && (
         <div className="fixed bottom-8 left-0 right-0 flex justify-center z-20 pointer-events-none animate-in slide-in-from-bottom-8">
           <input type="file" accept="image/*" capture="environment" className="hidden" ref={tagCaptureRef} onChange={handleInitialTagCapture} />
           <button onClick={() => tagCaptureRef.current.click()} className="pointer-events-auto w-16 h-16 bg-zinc-950 text-white rounded-full flex items-center justify-center shadow-lg active:scale-95 border-4 border-zinc-50"><Plus size={32} strokeWidth={2.5} /></button>

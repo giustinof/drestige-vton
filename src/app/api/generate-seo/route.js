@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireWorkerAuth } from '../../../../lib/auth';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 import { normalizeComposition, normalizeMadeIn, normalizeFit } from '../../../../lib/composition';
 import { extractCompositionFromImageUrls } from '../../../../lib/deepseekComposition';
 import { identifyProductOnline } from '../../../../lib/productIdentification';
@@ -8,7 +9,7 @@ import { generateProductSeo } from '../../../../lib/seoGeneration';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
-export async function POST(req) {
+export const POST = withApiErrorLogging('/api/generate-seo', async function POST(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -114,6 +115,7 @@ export async function POST(req) {
     });
   } catch (error) {
     console.error('Errore Generazione SEO:', error);
-    return NextResponse.json({ error: 'Errore durante la generazione' }, { status: 500 });
+    attachRequestError(req, error);
+    return NextResponse.json({ error: error.message || 'Errore durante la generazione' }, { status: 500 });
   }
-}
+});

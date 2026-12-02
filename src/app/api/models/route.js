@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { requireWorkerAuth } from '../../../../lib/auth';
+import { requireWorkerAuth, requireDevAuth } from '../../../../lib/auth';
 import { cleanModelPhotoToWhiteBg } from '../../../../lib/photoroom';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,7 @@ function slugify(str = '') {
   );
 }
 
-export async function GET(req) {
+export const GET = withApiErrorLogging('/api/models', async function GET(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -70,15 +71,16 @@ export async function GET(req) {
     });
   } catch (err) {
     console.error('Errore GET /api/models:', err);
+    attachRequestError(req, err);
     return NextResponse.json(
       { error: err.message || 'Errore lettura modelli' },
       { status: 500 }
     );
   }
-}
+});
 
-export async function POST(req) {
-  const auth = requireWorkerAuth(req);
+export const POST = withApiErrorLogging('/api/models', async function POST(req) {
+  const auth = requireDevAuth(req);
   if (!auth.authorized) return auth.response;
 
   try {
@@ -306,9 +308,10 @@ export async function POST(req) {
     return NextResponse.json({ error: `Azione non riconosciuta: ${action}` }, { status: 400 });
   } catch (err) {
     console.error('Errore POST /api/models:', err);
+    attachRequestError(req, err);
     return NextResponse.json(
       { error: err.message || 'Errore gestione modello' },
       { status: 500 }
     );
   }
-}
+});

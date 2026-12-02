@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '../../../../lib/supabase'; // Controlla sempre i percorsi
 import { requireWorkerAuth } from '../../../../lib/auth';
+import { withApiErrorLogging, attachRequestError } from '../../../../lib/errorLogger';
 
-export async function POST(req) {
+export const POST = withApiErrorLogging('/api/generate-ghost', async function POST(req) {
   const auth = requireWorkerAuth(req);
   if (!auth.authorized) return auth.response;
 
@@ -96,6 +97,7 @@ export async function POST(req) {
 
   } catch (error) {
     console.error(`Errore Photoroom Ghost Mannequin (${angle}):`, error);
+    attachRequestError(req, error, { metadata: { angle } });
     return NextResponse.json({ error: error.message || 'Errore generazione ghost mannequin' }, { status: 500 });
   }
-}
+});
