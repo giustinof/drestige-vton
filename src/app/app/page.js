@@ -7,6 +7,8 @@ import InventoryView from '../../../components/InventoryView';
 import SeasonsView from '../../../components/SeasonsView';
 import ModelsView from '../../../components/ModelsView';
 import LogsView from '../../../components/LogsView';
+import GeminiLabView from '../../../components/GeminiLabView';
+import SettingsView from '../../../components/SettingsView';
 import { isDevWorker } from '../../../lib/roles';
 import { Plus, Menu, Search, X, ScanLine, WifiOff, CloudUpload, Loader2 } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
@@ -326,7 +328,12 @@ export default function AppHome() {
   }
 
   const isManagementView =
-    currentView === 'seasons' || (isDev && (currentView === 'models' || currentView === 'logs'));
+    currentView === 'seasons' ||
+    (isDev &&
+      (currentView === 'settings' ||
+        currentView === 'models' ||
+        currentView === 'logs' ||
+        currentView === 'gemini-lab'));
 
   return (
     <div className="min-h-screen bg-zinc-50 relative">
@@ -364,15 +371,19 @@ export default function AppHome() {
               <h1 className="text-2xl font-black text-zinc-900 tracking-tight">
                 {currentView === 'seasons'
                   ? 'Stagioni'
-                  : isDev && currentView === 'models'
-                    ? 'Modelli V-TON'
-                    : isDev && currentView === 'logs'
-                      ? 'Log di Sistema'
-                      : searchQuery
-                        ? 'Ricerca'
-                        : currentView === 'my-products'
-                          ? 'I Miei Prodotti'
-                          : 'Inventario'}
+                  : isDev && currentView === 'settings'
+                    ? 'Impostazioni AI'
+                    : isDev && currentView === 'gemini-lab'
+                      ? 'Lab Gemini AI'
+                      : isDev && currentView === 'models'
+                        ? 'Modelli V-TON'
+                        : isDev && currentView === 'logs'
+                          ? 'Log di Sistema'
+                          : searchQuery
+                            ? 'Ricerca'
+                            : currentView === 'my-products'
+                              ? 'I Miei Prodotti'
+                              : 'Inventario'}
               </h1>
             </div>
           </div>
@@ -400,13 +411,17 @@ export default function AppHome() {
       <main>
         {currentView === 'seasons' ? (
           <SeasonsView />
+        ) : isDev && currentView === 'settings' ? (
+          <SettingsView />
+        ) : isDev && currentView === 'gemini-lab' ? (
+          <GeminiLabView />
         ) : isDev && currentView === 'models' ? (
           <ModelsView />
         ) : isDev && currentView === 'logs' ? (
           <LogsView />
         ) : (
           <InventoryView 
-            viewMode={currentView === 'models' || currentView === 'logs' ? 'inventory' : currentView} 
+            viewMode={currentView === 'settings' || currentView === 'models' || currentView === 'logs' || currentView === 'gemini-lab' ? 'inventory' : currentView} 
             workerId={worker.id} 
             isDev={isDev}
             refreshKey={refreshKey} 

@@ -29,6 +29,8 @@ export const POST = withApiErrorLogging('/api/generate-vton', async function POS
       title = '',
       description = '',
       rawText = '',
+      customPrompt = '',
+      providerOverride = '',
       replaceExisting = false,
     } = body;
     currentProductId = productId || null;
@@ -57,6 +59,8 @@ export const POST = withApiErrorLogging('/api/generate-vton', async function POS
       title,
       description,
       rawText,
+      customPrompt,
+      providerOverride,
       angle,
       replaceExisting: Boolean(replaceExisting),
     });

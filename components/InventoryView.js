@@ -155,6 +155,8 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
   const [isRegeneratingVton, setIsRegeneratingVton] = useState(false);
   const [isRegeneratingFlatlay, setIsRegeneratingFlatlay] = useState(false);
   const [isFullscreenMenuOpen, setIsFullscreenMenuOpen] = useState(false);
+  const [isCustomRegenOpen, setIsCustomRegenOpen] = useState(false);
+  const [customRegenPrompt, setCustomRegenPrompt] = useState('');
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [modelPickerFromFullscreen, setModelPickerFromFullscreen] = useState(false);
   const [availableVtonModels, setAvailableVtonModels] = useState([]);
@@ -458,7 +460,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
 
         const rawImages = product.product_images?.filter(img => img.type === 'raw_item') || [];
         const isAccessory = isProductAccessory(product);
-        let frontFlatLayUrl = null;
+        const rawFrontImg = rawImages.find(r => r.angle === 'front');
 
         for (const raw of rawImages) {
           const needsFlatLay = !isAccessory && (raw.angle === 'front' || raw.angle === 'back');
@@ -476,19 +478,16 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
 
           const resData = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(resData?.error || `Errore API per ${raw.angle}`);
-
-          if (needsFlatLay && raw.angle === 'front' && resData?.url) {
-            frontFlatLayUrl = resData.url;
-          }
         }
 
-        if (!isAccessory && frontFlatLayUrl) {
+        // Il V-TON parte SEMPRE dalla foto originale Fronte (raw_item)
+        if (!isAccessory && rawFrontImg?.url) {
           const vtonResponse = await fetch('/api/generate-vton', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               productId: product.id,
-              garmentImageUrl: frontFlatLayUrl,
+              garmentImageUrl: rawFrontImg.url,
               categoryId: product.category_id,
               categoryName: product.categories?.name || '',
               gender: product.categories?.gender || '',
@@ -648,10 +647,14 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
     setZoom(1); 
     setIsTextSelectMode(false);
     setIsFullscreenMenuOpen(false);
+    setIsCustomRegenOpen(false);
+    setCustomRegenPrompt('');
   };
   
   const closeFullscreenImage = () => { 
     setIsFullscreenMenuOpen(false);
+    setIsCustomRegenOpen(false);
+    setCustomRegenPrompt('');
     if (window.history.state?.modal === 'photo') window.history.back(); 
     else { setFullscreenImage(null); setIsEditingImage(false); setIsTextSelectMode(false); } 
   };
@@ -1328,17 +1331,17 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
         angle: targetAngle,
       };
 
-      // Se abbiamo sostituito il Fronte di un capo d'abbigliamento, rigeneriamo anche il V-TON sul modello
+      // Se abbiamo sostituito il Fronte di un capo d'abbigliamento, rigeneriamo anche il V-TON partendo dalla foto originale appena caricata
       let newVtonImg = null;
       let updatedVtonModelId = selectedProduct.vton_model_id || null;
-      if (!isAccessory && targetAngle === 'front' && apiData.url) {
+      if (!isAccessory && targetAngle === 'front' && publicUrl) {
         try {
           const vtonRes = await fetch('/api/generate-vton', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               productId: selectedProduct.id,
-              garmentImageUrl: apiData.url,
+              garmentImageUrl: publicUrl,
               categoryId: selectedProduct.category_id,
               categoryName: selectedProduct.categories?.name || '',
               gender: selectedProduct.categories?.gender || '',
@@ -1397,6 +1400,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
       if (fromFullscreen) {
         setFullscreenImage(newProcessedImg);
       }
+      setCustomRegenPrompt('');
 
       showAlert(
         "Foto aggiornata",
@@ -1415,19 +1419,20 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
 
   const openVtonModelPicker = async (fromFullscreen = false) => {
     if (!selectedProduct) return;
-    const frontProcessed = selectedProduct.product_images?.find(
-      img => img.type === 'processed' && img.angle === 'front'
-    );
-    if (!frontProcessed?.url) {
+    const frontSource =
+      selectedProduct.product_images?.find(img => img.type === 'raw_item' && img.angle === 'front') ||
+      selectedProduct.product_images?.find(img => img.type === 'processed' && img.angle === 'front');
+    if (!frontSource?.url) {
       showAlert(
         "Foto Fronte mancante",
-        "Serve prima la foto Flat-Lay Fronte elaborata per poter generare il Virtual Try-On.",
+        "Serve la foto Fronte originale del capo per poter generare il Virtual Try-On.",
         "error"
       );
       return;
     }
 
     setIsFullscreenMenuOpen(false);
+    setIsCustomRegenOpen(false);
     setModelPickerFromFullscreen(fromFullscreen);
     const defaultGender =
       selectedProduct.categories?.gender?.toLowerCase() === 'uomo' ? 'uomo' : 'donna';
@@ -1452,15 +1457,17 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
     chosenModelId = '',
     switchModel = false,
     fromFullscreen = false,
+    customPrompt = '',
   } = {}) => {
     if (!selectedProduct || isRegeneratingVton) return;
-    const frontProcessed = selectedProduct.product_images?.find(
-      img => img.type === 'processed' && img.angle === 'front'
-    );
-    if (!frontProcessed?.url) {
+    // Il V-TON parte SEMPRE dalla foto originale Fronte (raw_item)
+    const frontSource =
+      selectedProduct.product_images?.find(img => img.type === 'raw_item' && img.angle === 'front') ||
+      selectedProduct.product_images?.find(img => img.type === 'processed' && img.angle === 'front');
+    if (!frontSource?.url) {
       showAlert(
         "Foto Fronte mancante",
-        "Serve prima la foto Flat-Lay Fronte elaborata per poter generare il Virtual Try-On.",
+        "Serve la foto Fronte originale del capo per poter generare il Virtual Try-On.",
         "error"
       );
       return;
@@ -1468,6 +1475,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
 
     setIsModelPickerOpen(false);
     setIsFullscreenMenuOpen(false);
+    setIsCustomRegenOpen(false);
     setIsRegeneratingVton(true);
     try {
       const preferredModelId = chosenModelId
@@ -1486,7 +1494,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           productId: selectedProduct.id,
-          garmentImageUrl: frontProcessed.url,
+          garmentImageUrl: frontSource.url,
           categoryId: selectedProduct.category_id,
           categoryName: selectedProduct.categories?.name || '',
           gender: selectedProduct.categories?.gender || '',
@@ -1498,6 +1506,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
           title: selectedProduct.title || '',
           description: selectedProduct.description || '',
           rawText: selectedProduct.raw_text || '',
+          customPrompt: (customPrompt || '').trim(),
           angle: 'vton_front',
           replaceExisting: true,
         }),
@@ -1530,6 +1539,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
       if (fromFullscreen) {
         setFullscreenImage(newVtonImg);
       }
+      setCustomRegenPrompt('');
 
       showAlert(
         "Virtual Try-On completato",
@@ -1546,7 +1556,12 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
     }
   };
 
-  const handleRegenerateSinglePhotoAi = async (targetAngle, fromFullscreen = false, alsoUpdateVton = false) => {
+  const handleRegenerateSinglePhotoAi = async (
+    targetAngle,
+    fromFullscreen = false,
+    alsoUpdateVton = false,
+    customPrompt = ''
+  ) => {
     if (!selectedProduct || !targetAngle || isRegeneratingFlatlay) return;
 
     const sourceImg =
@@ -1564,11 +1579,13 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
     }
 
     setIsFullscreenMenuOpen(false);
+    setIsCustomRegenOpen(false);
     setIsRegeneratingFlatlay(true);
     try {
       const isAccessory = isProductAccessory(selectedProduct);
       const needsFlatLay = !isAccessory && (targetAngle === 'front' || targetAngle === 'back');
       const endpoint = needsFlatLay ? '/api/generate-flatlay' : '/api/generate-product-bg';
+      const cleanCustomPrompt = (customPrompt || '').trim();
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -1578,6 +1595,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
           garmentImageUrl: sourceImg.url,
           angle: targetAngle,
           replaceExisting: true,
+          customPrompt: cleanCustomPrompt,
         }),
       });
 
@@ -1594,13 +1612,13 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
 
       let newVtonImg = null;
       let updatedVtonModelId = selectedProduct.vton_model_id || null;
-      if (alsoUpdateVton && !isAccessory && targetAngle === 'front' && apiData.url) {
+      if (alsoUpdateVton && !isAccessory && targetAngle === 'front' && sourceImg.url) {
         const vtonRes = await fetch('/api/generate-vton', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             productId: selectedProduct.id,
-            garmentImageUrl: apiData.url,
+            garmentImageUrl: sourceImg.url,
             categoryId: selectedProduct.category_id,
             categoryName: selectedProduct.categories?.name || '',
             gender: selectedProduct.categories?.gender || '',
@@ -1611,6 +1629,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
             title: selectedProduct.title || '',
             description: selectedProduct.description || '',
             rawText: selectedProduct.raw_text || '',
+            customPrompt: cleanCustomPrompt,
             angle: 'vton_front',
             replaceExisting: true,
           }),
@@ -1650,6 +1669,7 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
       if (fromFullscreen) {
         setFullscreenImage(newProcessedImg);
       }
+      setCustomRegenPrompt('');
 
       showAlert(
         needsFlatLay ? "Flat-Lay rigenerato" : "Foto rielaborata",
@@ -3210,20 +3230,26 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
                 }}
               />
 
-              {/* BACKDROP INVISIBILE PER CHIUDERE IL MENU AZIONI TOCCANDO FUORI */}
-              {isFullscreenMenuOpen && (
+              {/* BACKDROP INVISIBILE PER CHIUDERE IL MENU AZIONI O BOX INDICAZIONE TOCCANDO FUORI */}
+              {(isFullscreenMenuOpen || isCustomRegenOpen) && (
                 <div
                   className="fixed inset-0 z-[94]"
-                  onClick={() => setIsFullscreenMenuOpen(false)}
+                  onClick={() => {
+                    setIsFullscreenMenuOpen(false);
+                    setIsCustomRegenOpen(false);
+                  }}
                 />
               )}
 
-              {/* MENU AZIONI COLLASSABILE E ORDINATO */}
+              {/* MENU AZIONI COLLASSABILE E PULSANTE RAPIDO "RIFAI CON INDICAZIONE" */}
               <div className="absolute top-5 left-5 z-[96] flex flex-col items-start gap-2.5 max-w-[calc(100vw-5.5rem)]">
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => setIsFullscreenMenuOpen((prev) => !prev)}
+                    onClick={() => {
+                      setIsCustomRegenOpen(false);
+                      setIsFullscreenMenuOpen((prev) => !prev);
+                    }}
                     className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold text-white border shadow-xl backdrop-blur-xl active:scale-95 transition-all ${
                       isFullscreenMenuOpen
                         ? 'bg-indigo-600 border-indigo-400/50'
@@ -3250,6 +3276,29 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
                     />
                   </button>
 
+                  {/* PULSANTE RAPIDO: RIFAI CON MIA INDICAZIONE */}
+                  {fullscreenImage.angle &&
+                    (fullscreenImage.angle === 'vton_front' ||
+                      fullscreenImage.type === 'processed' ||
+                      fullscreenImage.type === 'raw_item') && (
+                      <button
+                        type="button"
+                        disabled={isRegeneratingVton || isRegeneratingFlatlay}
+                        onClick={() => {
+                          setIsFullscreenMenuOpen(false);
+                          setIsCustomRegenOpen((prev) => !prev);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full text-xs sm:text-sm font-bold text-white border shadow-xl backdrop-blur-xl active:scale-95 transition-all disabled:opacity-50 ${
+                          isCustomRegenOpen
+                            ? 'bg-purple-600 border-purple-400/50'
+                            : 'bg-zinc-900/80 border-white/15 hover:bg-purple-600/80 hover:border-purple-400/40'
+                        }`}
+                      >
+                        <Wand2 size={15} className="text-purple-300" />
+                        <span>Rifai con Indicazione</span>
+                      </button>
+                    )}
+
                   {/* Pill discreto angolo corrente */}
                   <span className="px-3 py-1.5 rounded-full bg-zinc-900/65 border border-white/10 backdrop-blur-md text-[11px] font-bold uppercase tracking-wider text-zinc-200 pointer-events-none">
                     {fullscreenImage.angle === 'vton_front'
@@ -3272,6 +3321,105 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
                   )}
                 </div>
 
+                {/* PANNELLO RIGENERAZIONE CON INDICAZIONE PERSONALIZZATA DELL'OPERATORE */}
+                {isCustomRegenOpen && fullscreenImage.angle && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-80 sm:w-96 rounded-3xl bg-zinc-900/95 backdrop-blur-2xl border border-purple-400/30 shadow-2xl p-4 text-white space-y-3 animate-in fade-in zoom-in-95 duration-150"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-black uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
+                          <Wand2 size={13} /> Rigenera con Tua Indicazione
+                        </p>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                          Scrivi cosa correggere su{' '}
+                          <span className="text-zinc-200 font-bold">
+                            {fullscreenImage.angle === 'vton_front'
+                              ? 'V-TON Indossato'
+                              : `scatto ${fullscreenImage.angle}`}
+                          </span>{' '}
+                          (o lascia vuoto per una rigenerazione pulita).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomRegenOpen(false)}
+                        className="p-1 rounded-full text-zinc-400 hover:text-white hover:bg-white/10"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'Il logo si legge male, rendilo nitido e fedele',
+                        'Appiattisci e stira meglio tutte le pieghe',
+                        'Rimuovi ogni ombra residua, sfondo bianco puro',
+                        'Rispetta esattamente il colore e la stampa originale',
+                      ].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() =>
+                            setCustomRegenPrompt((prev) =>
+                              prev.trim() ? `${prev.trim()}. ${chip}` : chip
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-purple-500/30 border border-white/10 text-[10px] font-semibold text-zinc-200 transition-colors text-left"
+                        >
+                          + {chip}
+                        </button>
+                      ))}
+                    </div>
+
+                    <textarea
+                      rows={2}
+                      value={customRegenPrompt}
+                      onChange={(e) => setCustomRegenPrompt(e.target.value)}
+                      placeholder="Es: Il logo sul taschino si legge male, raddrizza l'orlo in basso..."
+                      className="w-full rounded-2xl bg-zinc-950/80 border border-white/15 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:ring-2 focus:ring-purple-500 outline-none resize-none"
+                    />
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsCustomRegenOpen(false)}
+                        className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-zinc-300 transition-colors"
+                      >
+                        Annulla
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRegeneratingVton || isRegeneratingFlatlay}
+                        onClick={() => {
+                          if (fullscreenImage.angle === 'vton_front') {
+                            handleRegenerateVton({
+                              fromFullscreen: true,
+                              customPrompt: customRegenPrompt,
+                            });
+                          } else {
+                            handleRegenerateSinglePhotoAi(
+                              fullscreenImage.angle,
+                              true,
+                              false,
+                              customRegenPrompt
+                            );
+                          }
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-lg active:scale-95 transition-all disabled:opacity-50"
+                      >
+                        {(isRegeneratingVton || isRegeneratingFlatlay) ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <Sparkles size={14} />
+                        )}
+                        Rigenera Ora
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {isFullscreenMenuOpen && (
                   <div
                     onClick={(e) => e.stopPropagation()}
@@ -3290,6 +3438,31 @@ export default function InventoryView({ viewMode, workerId, isDev = false, refre
                         <p className="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-zinc-400">
                           Intelligenza Artificiale
                         </p>
+
+                        {fullscreenImage.angle &&
+                          (fullscreenImage.angle === 'vton_front' ||
+                            fullscreenImage.type === 'processed' ||
+                            fullscreenImage.type === 'raw_item') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsFullscreenMenuOpen(false);
+                                setIsCustomRegenOpen(true);
+                              }}
+                              disabled={isRegeneratingVton || isRegeneratingFlatlay}
+                              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-purple-600/30 text-left text-xs sm:text-sm font-semibold transition-colors disabled:opacity-50"
+                            >
+                              <div className="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center shrink-0">
+                                <Wand2 size={16} />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="font-bold text-white leading-tight">Rigenera con Mia Indicazione...</p>
+                                <p className="text-[11px] text-zinc-400 leading-tight mt-0.5">
+                                  Dai una nota all&apos;AI (es. logo poco nitido, pieghe, ombre)
+                                </p>
+                              </div>
+                            </button>
+                          )}
 
                         {fullscreenImage.type === 'processed' && fullscreenImage.angle === 'vton_front' && (
                           <button

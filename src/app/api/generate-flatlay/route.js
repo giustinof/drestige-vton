@@ -14,7 +14,14 @@ export const POST = withApiErrorLogging('/api/generate-flatlay', async function 
   let currentProductId = null;
   try {
     const body = await req.json();
-    const { productId, garmentImageUrl, replaceExisting = false, promptOverride = '' } = body;
+    const {
+      productId,
+      garmentImageUrl,
+      replaceExisting = false,
+      promptOverride = '',
+      customPrompt = '',
+      providerOverride = '',
+    } = body;
     currentProductId = productId || null;
     if (body.angle) angle = body.angle;
 
@@ -29,6 +36,8 @@ export const POST = withApiErrorLogging('/api/generate-flatlay', async function 
       mode: 'flatlay',
       replaceExisting: Boolean(replaceExisting),
       promptOverride,
+      customPrompt,
+      providerOverride,
     });
 
     return NextResponse.json(result);

@@ -1,5 +1,5 @@
 "use client"
-import { Package, User, CalendarDays, Users, Terminal, LogOut, X } from 'lucide-react';
+import { Package, User, CalendarDays, Users, FlaskConical, Terminal, Settings, LogOut, X } from 'lucide-react';
 
 export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, onLogout, onVersionClick, isDev = false }) {
   const menuItems = [
@@ -8,6 +8,8 @@ export default function Sidebar({ isOpen, onClose, currentView, setCurrentView, 
     { id: 'seasons', label: 'Stagioni', icon: CalendarDays },
     ...(isDev
       ? [
+          { id: 'settings', label: 'Impostazioni AI', icon: Settings, devOnly: true },
+          { id: 'gemini-lab', label: 'Lab Gemini AI', icon: FlaskConical, devOnly: true },
           { id: 'models', label: 'Modelli V-TON', icon: Users, devOnly: true },
           { id: 'logs', label: 'Log di Sistema', icon: Terminal, devOnly: true },
         ]

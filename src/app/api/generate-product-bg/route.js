@@ -14,7 +14,13 @@ export const POST = withApiErrorLogging('/api/generate-product-bg', async functi
   let currentProductId = null;
   try {
     const body = await req.json();
-    const { productId, garmentImageUrl, replaceExisting = false } = body;
+    const {
+      productId,
+      garmentImageUrl,
+      replaceExisting = false,
+      customPrompt = '',
+      providerOverride = '',
+    } = body;
     currentProductId = productId || null;
     if (body.angle) angle = body.angle;
 
@@ -28,6 +34,8 @@ export const POST = withApiErrorLogging('/api/generate-product-bg', async functi
       angle,
       mode: 'product-bg',
       replaceExisting: Boolean(replaceExisting),
+      customPrompt,
+      providerOverride,
     });
 
     return NextResponse.json(result);
